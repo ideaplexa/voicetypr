@@ -443,3 +443,215 @@ fn default_context_score_and_banglish_auto_lid_guard() {
         Err("unsupported_language")
     );
 }
+
+#[test]
+fn stream_auto_language_follows_the_batch_rules() {
+    use crate::asr::stream_start_language;
+
+    let langs = |codes: &[&str]| -> Vec<String> { codes.iter().map(|c| c.to_string()).collect() };
+    let pack = langs(&["en", "ru", "uk"]);
+
+    // Missing, blank and "auto" in any case are the same request, and never reach the
+    // recognizer as a language code.
+    for requested in [None, Some(""), Some("  "), Some("auto"), Some(" AUTO ")] {
+        // No LID: the first eligible language, at once.
+        assert_eq!(
+            stream_start_language(&pack, false, requested, None),
+            Ok(Some("en".into()))
+        );
+        // LID and a choice to make: listen first.
+        assert_eq!(
+            stream_start_language(&pack, true, requested, None),
+            Ok(None)
+        );
+        // Candidates narrow the pack, in the caller's order.
+        let uk_ru = langs(&["uk", "fr", "ru"]);
+        assert_eq!(
+            stream_start_language(&pack, false, requested, Some(&uk_ru)),
+            Ok(Some("uk".into()))
+        );
+        assert_eq!(
+            stream_start_language(&pack, true, requested, Some(&uk_ru)),
+            Ok(None)
+        );
+        // One language left: nothing to detect.
+        let ru = langs(&["ru", "de"]);
+        assert_eq!(
+            stream_start_language(&pack, true, requested, Some(&ru)),
+            Ok(Some("ru".into()))
+        );
+        // None left: an error, with or without LID, not the pack's first language.
+        let disjoint = langs(&["fr", "de"]);
+        for has_lid in [false, true] {
+            assert_eq!(
+                stream_start_language(&pack, has_lid, requested, Some(&disjoint)),
+                Err("unsupported_language")
+            );
+        }
+    }
+
+    // An explicit language starts at once; candidates are only about "auto".
+    let disjoint = langs(&["fr"]);
+    assert_eq!(
+        stream_start_language(&pack, true, Some(" uk "), Some(&disjoint)),
+        Ok(Some("uk".into()))
+    );
+}
+
+#[test]
+fn auto_prefix_waits_for_speech_and_is_bounded() {
+    use crate::asr::{AutoPrefix, STREAM_AUTO_MAX, STREAM_AUTO_SPEECH, STREAM_AUTO_STEP};
+
+    // "Speech" is every non-zero sample; 1.5 s of silence, then talking.
+    let speech = |x: &[f32]| x.iter().filter(|v| **v != 0.0).count();
+    let onset = STREAM_AUTO_STEP * 3 / 2;
+    let mut audio = vec![0.0f32; onset];
+    audio.resize(STREAM_AUTO_MAX * 2, 0.5);
+    let want = (onset + STREAM_AUTO_SPEECH).next_multiple_of(STREAM_AUTO_STEP);
+
+    // The same stretch is heard however the host cuts its chunks, and buffered
+    // memory never exceeds the decision point or `STREAM_AUTO_MAX`.
+    for chunk in [160, 1_024, 16_000, 50_000, audio.len()] {
+        let mut prefix = AutoPrefix::new();
+        let mut fed = 0;
+        let mut resolved = None;
+        for c in audio.chunks(chunk) {
+            if let Some((heard, consumed)) = prefix.push(c, speech) {
+                resolved = Some((heard, fed + consumed));
+                break;
+            }
+            fed += c.len();
+            assert!(
+                prefix.len() <= STREAM_AUTO_MAX,
+                "chunk {chunk} exceeded max"
+            );
+        }
+        let (heard, total_consumed) = resolved.expect("should settle");
+        assert_eq!(heard, want, "chunk {chunk}");
+        assert_eq!(total_consumed, want, "chunk {chunk} consumed exact prefix");
+        assert_eq!(prefix.len(), want, "chunk {chunk} buffered exact prefix");
+        assert!(
+            prefix.len() <= STREAM_AUTO_MAX,
+            "chunk {chunk} exceeded cap"
+        );
+    }
+
+    // Silence is not waited on forever, and a single oversized silence chunk
+    // still caps the held prefix at `STREAM_AUTO_MAX` samples.
+    let mut prefix = AutoPrefix::new();
+    let silence = vec![0.0f32; 1_600];
+    let pushes = (1..).find(|_| prefix.push(&silence, speech).is_some());
+    assert_eq!(pushes, Some(STREAM_AUTO_MAX / silence.len()));
+
+    let mut huge_prefix = AutoPrefix::new();
+    let huge_silence = vec![0.0f32; STREAM_AUTO_MAX * 3];
+    let (heard, consumed) = huge_prefix
+        .push(&huge_silence, speech)
+        .expect("oversized silence must settle at STREAM_AUTO_MAX");
+    assert_eq!(heard, STREAM_AUTO_MAX);
+    assert_eq!(consumed, STREAM_AUTO_MAX);
+    assert_eq!(huge_prefix.len(), STREAM_AUTO_MAX);
+}
+
+/// `"auto"` streams on a real multi-language pack. Runs where the `fr-de` pack is
+/// cached; `TINYASR_TEST_DE_WAV` (German speech, 16 kHz mono PCM16) adds the
+/// detection of a language that is not the pack's first.
+#[test]
+fn asr_stream_auto_end_to_end_when_local_multilingual_models_cached() {
+    let cache = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".cache/voicetypr-tinyasr-spike"))
+        .unwrap_or_default();
+    let [model, vad, lid] =
+        ["fr-de.tzf", "silero_vad.onnx", "tinylid.bin"].map(|name| cache.join(name));
+    if !model.exists() || !vad.exists() || !lid.exists() {
+        return;
+    }
+    let open = |with_lid: bool| {
+        let mut cfg = json!({
+            "model_path": model.to_string_lossy(),
+            "vad_path": vad.to_string_lossy(),
+        });
+        if with_lid {
+            cfg["lid_path"] = json!(lid.to_string_lossy());
+        }
+        let cfg = cstr(&cfg);
+        let mut handle: *mut VoicetyprAsrHandle = ptr::null_mut();
+        let env = take_envelope(unsafe { voicetypr_asr_open(cfg.as_ptr(), &mut handle) });
+        assert_eq!(env["ok"], true, "open failed: {env}");
+        handle
+    };
+    let start = |handle, cfg: Value| {
+        let mut stream: *mut VoicetyprAsrStreamHandle = ptr::null_mut();
+        let cfg = cstr(&cfg);
+        let env =
+            take_envelope(unsafe { voicetypr_asr_stream_start(handle, cfg.as_ptr(), &mut stream) });
+        (env, stream)
+    };
+    let feed = |stream, x: &[f32]| {
+        let env = take_envelope(unsafe { voicetypr_asr_stream_feed(stream, x.as_ptr(), x.len()) });
+        assert_eq!(env["ok"], true, "feed failed: {env}");
+        env["data"].clone()
+    };
+    let finish = |stream| {
+        let env = take_envelope(unsafe { voicetypr_asr_stream_finish(stream) });
+        assert_eq!(env["ok"], true, "finish failed: {env}");
+        unsafe { voicetypr_asr_stream_close(stream) };
+        env["data"].clone()
+    };
+
+    // Without LID "auto" starts at once in the first eligible language.
+    let handle = open(false);
+    let (env, stream) = start(
+        handle,
+        json!({"language": "auto", "lid_candidates": ["de"]}),
+    );
+    assert_eq!(env["data"]["language"], "de", "{env}");
+    assert_eq!(finish(stream)["language"], "de");
+    unsafe { voicetypr_asr_close(handle) };
+
+    let handle = open(true);
+    let (env, stream) = start(
+        handle,
+        json!({"language": "auto", "lid_candidates": ["en", "ru"]}),
+    );
+    assert_eq!(env, json!({"ok": false, "error": "unsupported_language"}));
+    assert!(stream.is_null());
+
+    // Silence only: undecided until the limit, then the first language.
+    let (env, stream) = start(handle, json!({}));
+    assert_eq!(env["data"]["language"], "auto", "{env}");
+    let silence = vec![0.0f32; 16_000];
+    assert_eq!(feed(stream, &silence)["language"], Value::Null);
+    for second in 2..=10 {
+        let want = if second < 10 {
+            Value::Null
+        } else {
+            json!("fr")
+        };
+        assert_eq!(feed(stream, &silence)["language"], want, "second {second}");
+    }
+    assert_eq!(finish(stream)["text"], "");
+
+    if let Ok(path) = std::env::var("TINYASR_TEST_DE_WAV") {
+        let bytes = std::fs::read(path).expect("read wav");
+        let audio = decode_wav_bytes_16k_mono(&bytes).expect("wav").samples_16k;
+        let run = |cfg: Value, audio: &[f32]| {
+            let (env, stream) = start(handle, cfg);
+            assert_eq!(env["ok"], true, "{env}");
+            audio.chunks(1_600).for_each(|c| {
+                feed(stream, c);
+            });
+            finish(stream)
+        };
+        let auto = run(json!({"language": "auto"}), &audio);
+        let explicit = run(json!({"language": "de"}), &audio);
+        assert_eq!(auto["language"], "de");
+        assert!(!auto["text"].as_str().unwrap().is_empty());
+        // Everything held back was replayed: the words of a stream that knew its language.
+        assert_eq!(auto["text"], explicit["text"]);
+        // A stream that ends while still undecided settles on what it has.
+        let short = run(json!({"language": "auto"}), &audio[..24_000]);
+        assert_eq!(short["language"], "de");
+    }
+    unsafe { voicetypr_asr_close(handle) };
+}

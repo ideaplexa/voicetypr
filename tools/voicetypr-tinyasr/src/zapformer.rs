@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 #[cfg(not(any(feature = "std", test)))]
 use crate::compat::{F32Ext, F64Ext};
-use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm, gemm_attn_qk, gemm_attn_wv, ln, map, sigmoid, sigmoid_inplace};
+use crate::kernels::{AttnRhs, Linear, Packed, Quant, QuantF, Weight, exp, gemm, ln, map, sigmoid, sigmoid_inplace};
 use crate::model::{Data, R, SHAPE, Tensors};
 use crate::pool::{any, copy, give, zeros};
 
@@ -459,6 +459,62 @@ impl ZapConv {
     }
 }
 
+/// Query rows of an attention head scored at a time: its scratch is ATTN_ROWS x t scores, not t x t. A multiple of the
+/// kernels' cache blocks (32 and 64 rows), so they split the rows as they would the whole.
+const ATTN_ROWS: usize = 128;
+
+/// One attention head over t frames.
+struct AttnHead<'a> {
+    qkp: &'a [f32],   // t x heads * (2 * qd + pd): the heads' queries, then keys, then position queries
+    v_all: &'a [f32], // t x heads * vd
+    rwb_h: &'a [f32], // pd x (2 * t - 1): this head's position keys by lag
+    t: usize,
+    heads: usize,
+    hi: usize,
+    qd: usize,
+    pd: usize,
+    vd: usize,
+    chunk_s: usize,
+    left_chunks: usize,
+}
+
+impl AttnHead<'_> {
+    /// softmax(Q K^T / sqrt(qd) + positions, within the chunks) V into `out` (t x vd), `rows` queries at a time: K and V
+    /// are packed once, for the whole product. The same bits for any `rows`.
+    fn forward(&self, rows: usize, out: &mut [f32]) {
+        let &AttnHead { qkp, v_all, rwb_h, t, heads, hi, qd, pd, vd, chunk_s, left_chunks } = self;
+        let qdim = heads * qd;
+        let w = 2 * qdim + heads * pd;
+        let scale = 1.0 / (qd as f32).sqrt();
+        let keys = AttnRhs::keys(qkp, t, t, qd, w, qdim + hi * qd);
+        let values = AttnRhs::values(v_all, t, t, vd, heads * vd, hi * vd);
+        for (tile, out) in out.chunks_mut(rows * vd).enumerate() {
+            let (i0, n) = (tile * rows, out.len() / vd);
+            let mut q = any(n * qd);
+            let mut ph = any(n * pd);
+            for (i, row) in qkp[i0 * w..(i0 + n) * w].chunks_exact(w).enumerate() {
+                for (d, &s) in q[i * qd..(i + 1) * qd].iter_mut().zip(&row[hi * qd..]) {
+                    *d = s * scale;
+                }
+                ph[i * pd..(i + 1) * pd].copy_from_slice(&row[2 * qdim + hi * pd..2 * qdim + (hi + 1) * pd]);
+            }
+            let mut scores = keys.apply(&q, n);
+            give(q);
+            add_rel_pos_scores(&mut scores, &ph, rwb_h, i0, t, pd, chunk_s, left_chunks);
+            give(ph);
+            for srow in scores.chunks_exact_mut(t) {
+                crate::kernels::softmax_inplace(srow);
+            }
+            let o = values.apply(&scores, n);
+            give(scores);
+            out.copy_from_slice(&o);
+            give(o);
+        }
+        keys.give();
+        values.give();
+    }
+}
+
 struct ZapAttn {
     in_norm: RmsNorm,
     qkp_in_proj: Linear,
@@ -501,9 +557,7 @@ impl ZapAttn {
         left_chunks: usize,
     ) -> Vec<f32> {
         let (h, qd, pd, vd) = (self.heads, self.qd, self.pd, self.vd);
-        let qdim = h * qd;
         let vdim = h * vd;
-        let qkp_dim = 2 * qdim + h * pd;
         let n_lags = 2 * t - 1;
 
         let mut xq = copy(x_qkp);
@@ -547,40 +601,12 @@ impl ZapAttn {
         }
 
         // Per-head Q, K*scale, P, V -> attention -> out_v (t x vdim)
-        let k_scale = 1.0 / (qd as f32).sqrt();
         let mut out_v = any(t * vdim);
 
         let mut head_outs = any(h * t * vd);
         crate::par::chunks_mut(&mut head_outs, t * vd, h * t * t * (qd + vd), |hi, out_h| {
-            let mut qh = any(t * qd);
-            let mut ph = any(t * pd);
-            for i in 0..t {
-                let row = &qkp[i * qkp_dim..(i + 1) * qkp_dim];
-                let qs = &row[hi * qd..(hi + 1) * qd];
-                let qd_dst = &mut qh[i * qd..(i + 1) * qd];
-                for c in 0..qd {
-                    qd_dst[c] = qs[c] * k_scale;
-                }
-                ph[i * pd..(i + 1) * pd].copy_from_slice(&row[2 * qdim + hi * pd..2 * qdim + (hi + 1) * pd]);
-            }
-
-            // scores = (qh * k_scale) @ kh^T: (t x t)
-            let mut scores = gemm_attn_qk(&qh, t, &qkp, t, qd, qkp_dim, qdim + hi * qd);
-
-            // Direct strided relative-position score accumulation + optional chunk masking,
-            // eliminating the (t x (2t-1)) `pos_all` matrix allocation (~39.3 MiB across 4 heads on 21s audio).
             let rwb_h = &rwb[hi * pd * n_lags..(hi + 1) * pd * n_lags];
-            add_rel_pos_scores(&mut scores, &ph, rwb_h, t, pd, chunk_s, left_chunks);
-            for srow in scores.chunks_exact_mut(t) {
-                crate::kernels::softmax_inplace(srow);
-            }
-
-            // out_h = scores (t x t) @ vh (t x vd)
-            let oh = gemm_attn_wv(&scores, t, t, &v_all, vd, vdim, hi * vd);
-            out_h.copy_from_slice(&oh);
-            give(oh);
-
-            [qh, ph, scores].into_iter().for_each(give);
+            AttnHead { qkp: &qkp, v_all: &v_all, rwb_h, t, heads: h, hi, qd, pd, vd, chunk_s, left_chunks }.forward(ATTN_ROWS, out_h);
         });
 
         for hi in 0..h {
@@ -841,20 +867,22 @@ impl ZapEncoder {
     }
 }
 
-/// Accumulate strided relative-position attention scores `(ph @ rwb_h)` directly into `scores` (`t x t`)
-/// and apply optional streaming chunk masks without materializing a `(t x (2t - 1))` intermediate matrix.
+/// Accumulate strided relative-position attention scores `(ph @ rwb_h)` directly into `scores` (the rows of queries
+/// `i0..` of a `t x t` product, as many as `scores` holds) and apply optional streaming chunk masks without materializing a `(t x (2t - 1))` intermediate matrix.
+#[expect(clippy::too_many_arguments, reason = "keep matrix and signal indices explicit")]
 fn add_rel_pos_scores(
     scores: &mut [f32],
     ph: &[f32],
     rwb_h: &[f32],
+    i0: usize,
     t: usize,
     pd: usize,
     chunk_s: usize,
     left_chunks: usize,
 ) {
     let n_lags = 2 * t - 1;
-    for i in 0..t {
-        let srow = &mut scores[i * t..(i + 1) * t];
+    for (r, srow) in scores.chunks_exact_mut(t).enumerate() {
+        let i = i0 + r; // the query's frame
         let lag0 = t - 1 - i;
         let (lo_j, hi_j) = if chunk_s > 0 {
             let tc = i / chunk_s;
@@ -869,7 +897,7 @@ fn add_rel_pos_scores(
         if hi_j < t {
             srow[hi_j..t].fill(-1000.0);
         }
-        let ph_i = &ph[i * pd..(i + 1) * pd];
+        let ph_i = &ph[r * pd..(r + 1) * pd];
         for (c, &pq) in ph_i.iter().enumerate() {
             let r_row = &rwb_h[c * n_lags + lag0 + lo_j..c * n_lags + lag0 + hi_j];
             for (s, &rv) in srow[lo_j..hi_j].iter_mut().zip(r_row) {
@@ -958,9 +986,59 @@ mod tests {
 
             // Optimized: zero-allocation strided accumulation.
             let mut got = base_scores;
-            add_rel_pos_scores(&mut got, &ph, &rwb_h, t, pd, chunk_s, left_chunks);
+            add_rel_pos_scores(&mut got, &ph, &rwb_h, 0, t, pd, chunk_s, left_chunks);
             for (idx, (&g, &w)) in got.iter().zip(&want).enumerate() {
                 assert!((g - w).abs() < 1e-5, "t={t} pd={pd} chunk={chunk_s} [{idx}]: got {g}, want {w}");
+            }
+        }
+    }
+
+    /// A head in tiles against the product it replaces (the whole t x t scores at once), offline and chunked: the same
+    /// bits, including where a short last tile alone would have picked the f32 kernels; and no t x t buffer.
+    #[test]
+    fn tiled_attention_matches_full_matrix() {
+        let mut seed = 7;
+        let (heads, hi, qd, pd, vd) = (3usize, 1usize, 32usize, 4usize, 12usize);
+        let (qdim, vdim) = (heads * qd, heads * vd);
+        let w = 2 * qdim + heads * pd;
+        for t in [1usize, 15, 63, 64, 65, 127, 128, 129, 255, 256, 257, 513] {
+            let qkp: Vec<f32> = (0..t * w).map(|_| lcg(&mut seed) * 2.0).collect();
+            let v_all: Vec<f32> = (0..t * vdim).map(|_| lcg(&mut seed)).collect();
+            let rwb_h: Vec<f32> = (0..pd * (2 * t - 1)).map(|_| lcg(&mut seed)).collect();
+            for (chunk_s, left_chunks) in [(0usize, 0usize), (16, 2), (8, 0), (50, 1)] {
+                // the whole matrix, query by query where the tiles have an offset to get wrong
+                let scale = 1.0 / (qd as f32).sqrt();
+                let q: Vec<f32> = (0..t * qd).map(|i| qkp[i / qd * w + hi * qd + i % qd] * scale).collect();
+                let mut scores = crate::kernels::gemm_attn_qk(&q, t, &qkp, t, qd, w, qdim + hi * qd);
+                for i in 0..t {
+                    let first = if chunk_s > 0 { (i / chunk_s).saturating_sub(left_chunks) * chunk_s } else { 0 };
+                    let end = if chunk_s > 0 { (i / chunk_s + 1) * chunk_s } else { t };
+                    for j in 0..t {
+                        let s = &mut scores[i * t + j];
+                        if j < first || j >= end {
+                            *s = -1000.0;
+                            continue;
+                        }
+                        for c in 0..pd {
+                            *s += qkp[i * w + 2 * qdim + hi * pd + c] * rwb_h[c * (2 * t - 1) + t - 1 - i + j];
+                        }
+                    }
+                }
+                scores.chunks_exact_mut(t).for_each(crate::kernels::softmax_inplace);
+                let want = crate::kernels::gemm_attn_wv(&scores, t, t, &v_all, vd, vdim, hi * vd);
+
+                let head = AttnHead { qkp: &qkp, v_all: &v_all, rwb_h: &rwb_h, t, heads, hi, qd, pd, vd, chunk_s, left_chunks };
+                let mut got = vec![0.0; t * vd];
+                let largest = crate::alloc_probe::largest(|| head.forward(ATTN_ROWS, &mut got));
+                for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                    assert!(g.to_bits() == w.to_bits(), "t={t} chunk={chunk_s} left={left_chunks} [{i}]: {g} vs {w}");
+                }
+                // the biggest buffer a head asks for: a tile of scores, padded to whole groups of 64 frames
+                let tile = 4 * ATTN_ROWS.min(t) * t.next_multiple_of(64);
+                assert!(largest <= tile.max(1 << 14), "t={t}: a buffer of {largest} bytes, a tile is {tile}");
+                if t > 2 * ATTN_ROWS {
+                    assert!(10 * largest < 7 * 4 * t * t, "t={t}: {largest} bytes, the whole matrix {}", 4 * t * t);
+                }
             }
         }
     }

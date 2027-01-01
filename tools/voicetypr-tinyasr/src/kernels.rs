@@ -4255,13 +4255,36 @@ impl Panels for QuantF {
     }
 }
 
-/// Dynamic INT8 attention Q * K^T (rows x dh) * (tk x dh)^T -> (rows x tk) on integer paths (aarch64 dotprod/i8mm),
-/// falling back to f32 `Packed` GEMM elsewhere.
-pub fn gemm_attn_qk(q: &[f32], rows: usize, k: &[f32], tk: usize, dh: usize, k_stride: usize, col0: usize) -> Vec<f32> {
-    let p = path();
-    let use_int8 = matches!(p, Path::Dot | Path::Mmla)
+/// The keys or the values of one attention head, packed once and multiplied by any number of blocks of query rows:
+/// INT8 (`Quant`) on integer paths (aarch64 dotprod/i8mm), f32 `Packed` elsewhere.
+///
+/// `rows` (of the constructors) is the height of the whole product, which decides between the two with `tk`: a block of
+/// it must not decide again from its own height, or short blocks would fall back to f32 and change the result. Blocks
+/// give the bits of the whole product (each row is quantized on its own).
+pub struct AttnRhs {
+    w: AttnWeight,
+    k: usize, // columns of the left matrix (the INT8 values are padded to a multiple of 64)
+}
+
+enum AttnWeight {
+    F32(Packed),
+    Int(Quant),
+}
+
+/// Whether a whole attention product (rows x tk) is done in INT8.
+fn attn_int8(p: Path, rows: usize, tk: usize) -> bool {
+    let int8 = matches!(p, Path::Dot | Path::Mmla)
         || (cfg!(all(target_arch = "wasm32", target_feature = "simd128", not(target_feature = "relaxed-simd"))) && p == Path::Wasm);
-    if use_int8 && dh >= 16 && dh.is_multiple_of(16) && rows >= 128 && tk >= 128 {
+    int8 && rows >= 128 && tk >= 128
+}
+
+impl AttnRhs {
+    /// K^T of Q * K^T: the keys (tk x dh) at column `col0` of rows `k_stride` apart.
+    pub fn keys(k: &[f32], rows: usize, tk: usize, dh: usize, k_stride: usize, col0: usize) -> AttnRhs {
+        let p = path();
+        if !(dh >= 16 && dh.is_multiple_of(16) && attn_int8(p, rows, tk)) {
+            return AttnRhs { w: AttnWeight::F32(Packed::from_strided_rows(k, tk, dh, k_stride, col0)), k: dh };
+        }
         let group = if dh.is_multiple_of(64) { 64 } else if dh.is_multiple_of(32) { 32 } else { 16 };
         let ng = dh / group;
         let lay = if p == Path::Dot { Lay::Dot4 } else { Lay::Pair };
@@ -4302,22 +4325,15 @@ pub fn gemm_attn_qk(q: &[f32], rows: usize, k: &[f32], tk: usize, dh: usize, k_s
                 }
             }
         }
-        let qk = Quant { n: tk, k: dh, group, int4: false, lay, w, s };
-        let out = qk.gemm(q, rows, None);
-        crate::pool::give(qk.s);
-        return out;
+        AttnRhs { w: AttnWeight::Int(Quant { n: tk, k: dh, group, int4: false, lay, w, s }), k: dh }
     }
-    let kp = Packed::from_strided_rows(k, tk, dh, k_stride, col0);
-    gemm(q, rows, &kp, None)
-}
 
-/// Dynamic INT8 attention W * V (rows x tk) * (tk x dh) -> (rows x dh) on integer paths (aarch64 dotprod/i8mm),
-/// falling back to f32 `Packed` GEMM elsewhere.
-pub fn gemm_attn_wv(att: &[f32], rows: usize, tk: usize, v: &[f32], dh: usize, v_stride: usize, col0: usize) -> Vec<f32> {
-    let p = path();
-    let use_int8 = matches!(p, Path::Dot | Path::Mmla)
-        || (cfg!(all(target_arch = "wasm32", target_feature = "simd128", not(target_feature = "relaxed-simd"))) && p == Path::Wasm);
-    if use_int8 && rows >= 128 && tk >= 128 {
+    /// V of W * V: the values (tk x dh) at column `col0` of rows `v_stride` apart. INT8: scales per 64 time steps.
+    pub fn values(v: &[f32], rows: usize, tk: usize, dh: usize, v_stride: usize, col0: usize) -> AttnRhs {
+        let p = path();
+        if !attn_int8(p, rows, tk) {
+            return AttnRhs { w: AttnWeight::F32(Packed::from_strided_cols(v, tk, dh, v_stride, col0)), k: tk };
+        }
         const G: usize = 64;
         let k_pad = tk.next_multiple_of(G);
         let ng = k_pad / G;
@@ -4377,23 +4393,48 @@ pub fn gemm_attn_wv(att: &[f32], rows: usize, tk: usize, v: &[f32], dh: usize, v
                 }
             }
         }
-        let vm = Quant { n: dh, k: k_pad, group: G, int4: false, lay, w, s };
-        let out = if k_pad == tk {
-            vm.gemm(att, rows, None)
-        } else {
-            let mut att_pad = crate::pool::zeros(rows * k_pad);
-            for r in 0..rows {
-                att_pad[r * k_pad..r * k_pad + tk].copy_from_slice(&att[r * tk..(r + 1) * tk]);
-            }
-            let o = vm.gemm(&att_pad, rows, None);
-            crate::pool::give(att_pad);
-            o
-        };
-        crate::pool::give(vm.s);
-        return out;
+        AttnRhs { w: AttnWeight::Int(Quant { n: dh, k: k_pad, group: G, int4: false, lay, w, s }), k: tk }
     }
-    let vp = Packed::from_strided_cols(v, tk, dh, v_stride, col0);
-    gemm(att, rows, &vp, None)
+
+    /// a (m rows of the left matrix) times this.
+    pub fn apply(&self, a: &[f32], m: usize) -> Vec<f32> {
+        match &self.w {
+            AttnWeight::F32(p) => gemm(a, m, p, None),
+            AttnWeight::Int(q) if q.k == self.k => q.gemm(a, m, None),
+            AttnWeight::Int(q) => {
+                let mut pad = crate::pool::zeros(m * q.k);
+                for (d, s) in pad.chunks_exact_mut(q.k).zip(a.chunks_exact(self.k)) {
+                    d[..self.k].copy_from_slice(s);
+                }
+                let out = q.gemm(&pad, m, None);
+                crate::pool::give(pad);
+                out
+            }
+        }
+    }
+
+    /// Hands the buffers back to the pool.
+    pub fn give(self) {
+        if let AttnWeight::Int(q) = self.w {
+            crate::pool::give(q.s);
+        }
+    }
+}
+
+/// Attention Q * K^T (rows x dh) * (tk x dh)^T -> (rows x tk) in one piece: see [`AttnRhs::keys`].
+pub fn gemm_attn_qk(q: &[f32], rows: usize, k: &[f32], tk: usize, dh: usize, k_stride: usize, col0: usize) -> Vec<f32> {
+    let k = AttnRhs::keys(k, rows, tk, dh, k_stride, col0);
+    let out = k.apply(q, rows);
+    k.give();
+    out
+}
+
+/// Attention W * V (rows x tk) * (tk x dh) -> (rows x dh) in one piece: see [`AttnRhs::values`].
+pub fn gemm_attn_wv(att: &[f32], rows: usize, tk: usize, v: &[f32], dh: usize, v_stride: usize, col0: usize) -> Vec<f32> {
+    let v = AttnRhs::values(v, rows, tk, dh, v_stride, col0);
+    let out = v.apply(att, rows);
+    v.give();
+    out
 }
 
 pub enum Weight {
@@ -4555,11 +4596,24 @@ pub enum IntX86 {
     Avx2,
     /// AVX-VNNI (Alder Lake, Zen 5 on): `vpdpbusd` on ymm.
     AvxVnni,
+    /// AVX-512 VNNI + VL without AVX-VNNI (Ice, Tiger and Rocket Lake, Zen 4): the same `vpdpbusd` on ymm in its EVEX
+    /// form. Emits zero zmm instructions at `opt-level = 3` (enforced by both desktop and mobile release profiles), so
+    /// it is not behind the `avx512` feature.
+    Avx512VnniVl,
     /// AVX-512 VNNI (Ice Lake, Zen 4 on): `vpdpbusd` on zmm.
     #[cfg(feature = "avx512")]
     Avx512Vnni,
 }
 
+/// Whether the CPU (and system) runs `IntX86::Avx512VnniVl`: AVX2 with FMA, AVX-512 VL and AVX-512 VNNI, all of them.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+fn has_avx512_vnni_vl() -> bool {
+    use std::arch::is_x86_feature_detected as has;
+    has!("avx2") && has!("fma") && has!("avx512f") && has!("avx512vl") && has!("avx512vnni")
+}
+
+/// std builds: TINYASR_INT_X86=avx2 forces plain AVX2, =avx512vnnivl the EVEX kernel on a CPU that also has AVX-VNNI
+/// (for tests).
 #[cfg(target_arch = "x86_64")]
 pub fn int_x86() -> IntX86 {
     #[cfg(feature = "std")]
@@ -4573,8 +4627,11 @@ pub fn int_x86() -> IntX86 {
             if lvl >= X86::Avx512 && has!("avx512vnni") && forced.as_deref().is_err() {
                 return IntX86::Avx512Vnni;
             }
-            if lvl >= X86::Avx2 && has!("avxvnni") && forced.as_deref() != Ok("avx2") {
+            let forced = forced.as_deref().unwrap_or_default();
+            if lvl >= X86::Avx2 && has!("avxvnni") && !matches!(forced, "avx2" | "avx512vnnivl") {
                 IntX86::AvxVnni
+            } else if lvl >= X86::Avx2 && has_avx512_vnni_vl() && forced != "avx2" {
+                IntX86::Avx512VnniVl
             } else if lvl >= X86::Avx2 {
                 IntX86::Avx2
             } else {
@@ -4590,6 +4647,8 @@ pub fn int_x86() -> IntX86 {
         }
         if cfg!(all(target_feature = "avxvnni", target_feature = "avx2", target_feature = "fma")) {
             IntX86::AvxVnni
+        } else if cfg!(all(target_feature = "avx512vnni", target_feature = "avx512vl", target_feature = "avx2", target_feature = "fma")) {
+            IntX86::Avx512VnniVl
         } else if cfg!(all(target_feature = "avx2", target_feature = "fma")) {
             IntX86::Avx2
         } else {
@@ -5136,17 +5195,18 @@ mod x86 {
         }
     }
 
-    /// acc + the 4-byte dot products of unsigned w and signed a per 32-bit lane: AVX-VNNI `vpdpbusd`, or AVX2
-    /// `vpmaddubsw` + `vpmaddwd` (exact while w x a pairs fit int16: w <= 15, |a| <= 127 for int4).
+    /// How `int256` takes its dot products: AVX2 `vpmaddubsw` + `vpmaddwd`, or `vpdpbusd` as AVX-VNNI (VEX) or
+    /// AVX-512 VNNI + VL (EVEX) encodes it.
+    const MADD: u8 = 0;
+    const VEX: u8 = 1;
+    const EVEX: u8 = 2;
+
+    /// acc + the 4-byte dot products of unsigned w and signed a per 32-bit lane, on ymm: `vpdpbusd`.
     #[inline(always)]
-    unsafe fn dp<const VNNI: bool>(acc: __m256i, w: __m256i, a: __m256i) -> __m256i {
-        // SAFETY: register-only; the caller enables avxvnni when VNNI.
+    unsafe fn dp<const DOT: u8>(acc: __m256i, w: __m256i, a: __m256i) -> __m256i {
+        // SAFETY: register-only; the caller enables avxvnni for VEX, avx512vnni and avx512vl for EVEX.
         unsafe {
-            if VNNI {
-                _mm256_dpbusd_avx_epi32(acc, w, a)
-            } else {
-                _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(w, a), _mm256_set1_epi16(1)))
-            }
+            if DOT == EVEX { _mm256_dpbusd_epi32(acc, w, a) } else { _mm256_dpbusd_avx_epi32(acc, w, a) }
         }
     }
 
@@ -5158,11 +5218,12 @@ mod x86 {
         unsafe { _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(wa, _mm256_sign_epi8(a, w)), _mm256_set1_epi16(1))) }
     }
 
-    /// R rows x one panel on AVX2 / AVX-VNNI: per row two ymm (outputs 0..4, 4..8) of lane pairs.
+    /// R rows x one panel on AVX2 / AVX-VNNI / AVX-512 VNNI + VL: per row two ymm (outputs 0..4, 4..8) of lane pairs.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    unsafe fn int256<const R: usize, const INT4: bool, const VNNI: bool>(act: &super::ActX, r0: usize, w: *const u8, sw: *const f32, g: usize, o: *mut f32, stride: usize, init: *const f32, c: usize) {
+    unsafe fn int256<const R: usize, const INT4: bool, const DOT: u8>(act: &super::ActX, r0: usize, w: *const u8, sw: *const f32, g: usize, o: *mut f32, stride: usize, init: *const f32, c: usize) {
         let (k, ng) = (act.k, act.ng);
+        let vnni = DOT != MADD;
         let ks = if INT4 { 16 } else { 8 };
         // SAFETY: as `int512`.
         unsafe {
@@ -5173,7 +5234,7 @@ mod x86 {
             let nb = g / ks;
             for c in 0..ng {
                 let mut acc = [[_mm256_setzero_si256(); 2]; R];
-                if INT4 && !VNNI && nb <= 4 {
+                if INT4 && !vnni && nb <= 4 {
                     // the whole group in int16 sums: no int32 accumulator alive across blocks (16 ymm registers)
                     let mut s16 = [[_mm256_setzero_si256(); 2]; R];
                     for b in c * nb..(c + 1) * nb {
@@ -5195,10 +5256,10 @@ mod x86 {
                         }
                     }
                 }
-                let mut b = if INT4 && !VNNI && nb <= 4 { (c + 1) * nb } else { c * nb };
+                let mut b = if INT4 && !vnni && nb <= 4 { (c + 1) * nb } else { c * nb };
                 while b < (c + 1) * nb {
                     // plain AVX2, int4: `vpmaddubsw` sums kept in int16 over up to 4 blocks (8 x 2 x 15 x 127 < 2^15)
-                    let be = if INT4 && !VNNI { (b + 4).min((c + 1) * nb) } else { (c + 1) * nb };
+                    let be = if INT4 && !vnni { (b + 4).min((c + 1) * nb) } else { (c + 1) * nb };
                     let mut s16 = [[_mm256_setzero_si256(); 2]; R];
                     for b in b..be {
                         let k0 = b * ks;
@@ -5209,18 +5270,18 @@ mod x86 {
                                 let lo = _mm256_and_si256(_mm256_xor_si256(v, m88), m0f);
                                 let hi = _mm256_and_si256(_mm256_srli_epi16::<4>(_mm256_xor_si256(v, m88)), m0f);
                                 for r in 0..R {
-                                    if VNNI {
-                                        acc[r][h] = dp::<true>(acc[r][h], lo, a8(r, k0));
-                                        acc[r][h] = dp::<true>(acc[r][h], hi, a8(r, k0 + 8));
+                                    if vnni {
+                                        acc[r][h] = dp::<DOT>(acc[r][h], lo, a8(r, k0));
+                                        acc[r][h] = dp::<DOT>(acc[r][h], hi, a8(r, k0 + 8));
                                     } else {
                                         let p = _mm256_add_epi16(_mm256_maddubs_epi16(lo, a8(r, k0)), _mm256_maddubs_epi16(hi, a8(r, k0 + 8)));
                                         s16[r][h] = _mm256_add_epi16(s16[r][h], p);
                                     }
                                 }
-                            } else if VNNI {
+                            } else if vnni {
                                 let u = _mm256_xor_si256(v, m80);
                                 for r in 0..R {
-                                    acc[r][h] = dp::<true>(acc[r][h], u, a8(r, k0));
+                                    acc[r][h] = dp::<DOT>(acc[r][h], u, a8(r, k0));
                                 }
                             } else {
                                 let va = _mm256_abs_epi8(v);
@@ -5230,7 +5291,7 @@ mod x86 {
                             }
                         }
                     }
-                    if INT4 && !VNNI {
+                    if INT4 && !vnni {
                         for r in 0..R {
                             for h in 0..2 {
                                 acc[r][h] = _mm256_add_epi32(acc[r][h], _mm256_madd_epi16(s16[r][h], ones));
@@ -5245,7 +5306,7 @@ mod x86 {
                     let d = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_hadd_epi32(acc[r][0], acc[r][1]));
                     let i = (r0 + r) * ng + c;
                     // plain AVX2 int8 (`dp8`) works on the codes themselves: no offset
-                    let sum = if !INT4 && !VNNI { 0 } else { *act.sum.as_ptr().add(i) };
+                    let sum = if !INT4 && !vnni { 0 } else { *act.sum.as_ptr().add(i) };
                     f[r] = step::<INT4>(f[r], d, sum, *act.s.as_ptr().add(i), sw8);
                 }
             }
@@ -5254,6 +5315,13 @@ mod x86 {
                 let b = _mm256_loadu_ps(init);
                 for r in 0..R {
                     _mm256_storeu_ps(o.add(r * stride), _mm256_add_ps(f[r], b));
+                }
+            } else if DOT == EVEX {
+                // by mask, not by the loop below: with AVX-512 on, LLVM turns that into a masked one that counts in zmm
+                // (init holds 8 values for every panel: `int_raw`)
+                let b = _mm256_loadu_ps(init);
+                for r in 0..R {
+                    _mm256_mask_storeu_ps(o.add(r * stride), (1u8 << c) - 1, _mm256_add_ps(f[r], b));
                 }
             } else {
                 let mut t = [0f32; 8];
@@ -5449,8 +5517,9 @@ mod x86 {
                 // SAFETY: `kern` was picked for this CPU (`int_x86`).
                 unsafe { d512(q, act, init, jp0, jp1, cols, o, stride, m, ng, pb) }
             }
-            super::IntX86::AvxVnni => drive!(dvnni, "avxvnni,avx2,fma", int256, true, 4),
-            super::IntX86::Avx2 => drive!(d256, "avx2,fma", int256, false, 4),
+            super::IntX86::AvxVnni => drive!(dvnni, "avxvnni,avx2,fma", int256, VEX, 4),
+            super::IntX86::Avx512VnniVl => drive!(dvnnivl, "avx512vnni,avx512vl,avx2,fma", int256, EVEX, 4),
+            super::IntX86::Avx2 => drive!(d256, "avx2,fma", int256, MADD, 4),
             super::IntX86::Avx => drive!(d128, "avx", int128, false, 4),
         }
     }
@@ -5617,11 +5686,15 @@ mod tests {
             if std::arch::is_x86_feature_detected!("avxvnni") {
                 kerns.push(IntX86::AvxVnni);
             }
+            if has_avx512_vnni_vl() {
+                kerns.push(IntX86::Avx512VnniVl);
+            }
         }
         #[cfg(feature = "avx512")]
         if x86() >= X86::Avx512 && std::arch::is_x86_feature_detected!("avx512vnni") {
             kerns.push(IntX86::Avx512Vnni);
         }
+        std::eprintln!("integer kernels compared: {kerns:?}");
         let mut seed = 13;
         for &(m, n, k, g, int4) in &[(1, 8, 64, 64, true), (5, 19, 128, 64, true), (33, 40, 512, 64, true), (3, 13, 512, 512, false), (36, 24, 96, 32, false), (2, 7, 32, 16, true), (17, 70, 1152, 1152, true), (9, 16, 64, 32, false), (1, 32, 512, 512, false), (2, 24, 1024, 64, true), (1, 40, 96, 32, false), (2, 16, 48, 48, true), (3, 9, 160, 80, true), (7, 21, 192, 96, true), (2, 11, 64, 32, false)] {
             let codes: Vec<i8> = (0..n * k).map(|_| (rnd(&mut seed) * if int4 { 8.0 } else { 128.0 }).floor().clamp(if int4 { -8.0 } else { -128.0 }, if int4 { 7.0 } else { 127.0 }) as i8).collect();
