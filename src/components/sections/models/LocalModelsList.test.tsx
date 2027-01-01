@@ -179,25 +179,25 @@ describe("local delivery labels", () => {
     expect(screen.getByText("14 languages · 887 MB · Realtime")).toBeInTheDocument();
   });
 
-  it("labels a legacy Nano install as after you stop", () => {
+  it("labels a legacy Nano install as Batch", () => {
     list({ ...cohere, update_size: 887_095_296 });
-    expect(screen.getByText("14 languages · 887 MB · After you stop")).toBeInTheDocument();
+    expect(screen.getByText("14 languages · 887 MB · Batch")).toBeInTheDocument();
     expect(screen.queryByText("14 languages · 887 MB · Realtime")).not.toBeInTheDocument();
   });
 
-  it("labels Nano as after you stop while the Nano Metal pilot serves", () => {
+  it("labels Nano as Batch while the Nano Metal pilot serves", () => {
     list(cohere, { nanoMetalPilot: true });
-    expect(screen.getByText("14 languages · 887 MB · After you stop")).toBeInTheDocument();
+    expect(screen.getByText("14 languages · 887 MB · Batch")).toBeInTheDocument();
     expect(screen.queryByText("14 languages · 887 MB · Realtime")).not.toBeInTheDocument();
   });
 
-  it("keeps local Cohere Transcribe Full rows after you stop", () => {
+  it("keeps local Cohere Transcribe Full rows as Batch", () => {
     list({ ...cohere, size: 2_262_420_058, name: "cohere-transcribe-2-8bit", display_name: "Cohere Transcribe 2 (8-bit)" });
-    expect(screen.getByText("14 languages · 2.3 GB · After you stop")).toBeInTheDocument();
+    expect(screen.getByText("14 languages · 2.3 GB · Batch")).toBeInTheDocument();
   });
 
-  it("keeps legacy FP16 Cohere Transcribe Full rows after you stop", () => {
+  it("keeps legacy FP16 Cohere Transcribe Full rows as Batch", () => {
     list({ ...cohere, size: 4_255_175_806, name: "cohere-transcribe-2-full", display_name: "Cohere Transcribe 2 (full)" });
-    expect(screen.getByText("14 languages · 4.3 GB · After you stop")).toBeInTheDocument();
+    expect(screen.getByText("14 languages · 4.3 GB · Batch")).toBeInTheDocument();
   });
 });

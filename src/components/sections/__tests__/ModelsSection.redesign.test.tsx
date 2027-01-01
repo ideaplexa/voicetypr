@@ -185,11 +185,11 @@ describe("Transcription page redesign", () => {
     expect(within(group).getByText("Muse Voice Transcribe 1.0 · Realtime, a sentence at a time · Audio files")).toBeInTheDocument();
     expect(within(group).getAllByText(/Realtime · Audio files/)).toHaveLength(2);
     expect(within(group).getByText("Realtime in 32 languages · Audio files")).toBeInTheDocument();
-    // Final-only providers transcribe after you stop.
-    expect(within(group).getByText("GPT Transcribe · After you stop · Audio files")).toBeInTheDocument();
-    expect(within(group).getByText("Cohere Transcribe 2 · After you stop · Audio files")).toBeInTheDocument();
-    expect(within(group).getByText("Gemini Transcribe 1 · After you stop · Audio files")).toBeInTheDocument();
-    expect(within(group).getAllByText(/After you stop · Audio files/)).toHaveLength(4);
+    // Final-only providers are Batch.
+    expect(within(group).getByText("GPT Transcribe · Batch · Audio files")).toBeInTheDocument();
+    expect(within(group).getByText("Cohere Transcribe 2 · Batch · Audio files")).toBeInTheDocument();
+    expect(within(group).getByText("Gemini Transcribe 1 · Batch · Audio files")).toBeInTheDocument();
+    expect(within(group).getAllByText(/Batch · Audio files/)).toHaveLength(4);
     // Model dropdowns only for multi-model providers.
     for (const multi of ["Deepgram", "AssemblyAI", "Groq"]) {
       expect(within(group).getByRole("combobox", { name: `${multi} transcription model` })).toBeInTheDocument();

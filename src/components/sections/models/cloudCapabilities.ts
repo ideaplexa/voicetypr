@@ -7,7 +7,7 @@ import cloudDelivery from "./cloudDelivery.json";
 const DELIVERY_LABELS = {
   live_words: "Realtime",
   live_turns: "Realtime, a sentence at a time",
-  after_you_stop: "After you stop",
+  after_you_stop: "Batch",
 };
 
 type DeliveryMode = keyof typeof DELIVERY_LABELS;

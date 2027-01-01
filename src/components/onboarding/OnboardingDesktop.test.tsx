@@ -372,7 +372,7 @@ it("connects Soniox in the cloud voice-setup step with its key and language pick
     expect(screen.getByText(provider)).toBeInTheDocument();
   }
   expect(screen.getAllByText("Realtime").length).toBeGreaterThan(0);
-  expect(screen.getAllByText("After you stop").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Batch").length).toBeGreaterThan(0);
   expect(screen.getByText("You speak")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^continue/i })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Add API key for Soniox" }));

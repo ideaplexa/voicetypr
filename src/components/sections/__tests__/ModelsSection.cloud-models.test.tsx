@@ -349,7 +349,7 @@ describe("Transcription source cards", () => {
         ["groq", groq],
       ],
     });
-    expect(screen.getByText("GPT Transcribe · After you stop · Audio files")).toBeInTheDocument();
+    expect(screen.getByText("GPT Transcribe · Batch · Audio files")).toBeInTheDocument();
     expect(screen.getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
     expect(
       screen.getByRole("combobox", { name: "Groq transcription model" }),

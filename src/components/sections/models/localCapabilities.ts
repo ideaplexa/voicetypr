@@ -10,7 +10,7 @@ export function localDeliveryLabel(
   name: string,
   model: ModelInfo,
   state: { nanoMetalPilot?: boolean } = {},
-): "Realtime" | "After you stop" {
+): "Realtime" | "Batch" {
   if (model.engine === "whisper" || model.engine === "tinyasr") return "Realtime";
   if (model.engine === "parakeet") {
     if (name === "cohere-transcribe-2-nano-8bit" || name === "cohere-transcribe-2-nano-full") {
@@ -19,11 +19,11 @@ export function localDeliveryLabel(
         model.runtime === "cpu" ||
         model.update_size != null ||
         state.nanoMetalPilot
-        ? "After you stop"
+        ? "Batch"
         : "Realtime";
     }
     // Windows ONNX Parakeet (V3, Ultra) previews like the macOS sidecar models.
-    return name.startsWith("cohere-transcribe-2-") ? "After you stop" : "Realtime";
+    return name.startsWith("cohere-transcribe-2-") ? "Batch" : "Realtime";
   }
-  return "After you stop";
+  return "Batch";
 }
