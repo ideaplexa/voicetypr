@@ -98,6 +98,13 @@ pub fn is_cohere_nano_model(id: &str) -> bool {
         .is_some_and(|model| model.kind.is_cohere_nano())
 }
 
+pub fn is_cohere_2b_model(id: &str) -> bool {
+    AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == id)
+        .is_some_and(|model| model.kind.is_cohere() && !model.kind.is_cohere_nano())
+}
+
 /// The languages Cohere Transcribe 2 transcribes (its model card).
 const COHERE_TRANSCRIBE_2_LANGUAGES: &[&str] = &[
     "en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko",

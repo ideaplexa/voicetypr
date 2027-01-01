@@ -229,6 +229,16 @@ fn nano_is_the_download_and_only_an_installed_2b_on_a_16_gib_mac_can_lead() {
                 only_2b.ready.map(|c| c.model),
                 eligible.then_some(COHERE_2B)
             );
+            assert_eq!(
+                machine.allows_automatic_model("parakeet", "cohere-transcribe-2-full"),
+                eligible,
+                "full 2B {language} {bytes}"
+            );
+            let only_full_2b = route_for(machine, language, &["cohere-transcribe-2-full"], &[]);
+            assert_eq!(
+                only_full_2b.ready.map(|c| c.model),
+                eligible.then_some("cohere-transcribe-2-full")
+            );
         }
     }
 }

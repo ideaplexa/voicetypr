@@ -46,7 +46,7 @@ impl Machine {
     /// Keep manual selection available even when 2B is too large to auto-select.
     pub(crate) fn allows_automatic_model(self, engine: &str, model: &str) -> bool {
         self.allows_automatic_engine(engine)
-            && (model != super::measurements::COHERE_2B
+            && (!crate::parakeet::models::is_cohere_2b_model(model)
                 || matches!(self, Self::MacAppleSilicon { high_memory: true }))
     }
 
