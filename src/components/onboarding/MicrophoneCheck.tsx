@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { recordEvent } from "@/lib/observability";
 import { MicrophoneSelection } from "@/components/MicrophoneSelection";
 import { QuietButton } from "@/components/onboarding/Frame";
@@ -43,6 +44,7 @@ export function MicrophoneCheck({ allowed = true, embedded = false, onOpenSettin
           setRetrying(true);
           void refreshSettings().finally(() => setRetrying(false));
         }}>Retry</QuietButton>
+        <GetHelpButton problem="microphone" />
       </div>
     );
   }
@@ -145,6 +147,7 @@ function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState
             <QuietButton onClick={() => void invoke("open_microphone_settings", { sound: true }).catch(() => undefined)}>Sound settings</QuietButton>
           ) : null}
           {enabled && status === "error" && onOpenSettings ? <QuietButton onClick={onOpenSettings}>Open microphone settings</QuietButton> : null}
+          {failed || choices === null || disconnected || (enabled && (status === "error" || status === "quiet")) ? <GetHelpButton problem="microphone" /> : null}
         </div>
       ) : null}
     </div>

@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { IconTile } from "@/components/onboarding/LicenceStates";
 import { FrameHeading, PrimaryButton, QuietButton } from "@/components/onboarding/Frame";
 import { cn } from "@/lib/utils";
@@ -53,6 +54,7 @@ export function KeyStep({
           )}
         />
         {error ? <p id="license-key-error" role="alert" className="text-sm text-destructive">{error}</p> : null}
+        {error ? <GetHelpButton problem="license-key" /> : null}
       </div>
       <PrimaryButton type="submit" className="self-stretch" disabled={pending || !key.trim()}>Activate Voicetypr</PrimaryButton>
       <QuietButton className="text-sage hover:text-sage" onClick={onBuy}>

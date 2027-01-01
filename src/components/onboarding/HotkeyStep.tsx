@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { HotkeyInput, type BareModifierSpec } from "@/components/HotkeyInput";
 import { OnboardingPanel, StepFooter } from "@/components/onboarding/OnboardingChrome";
 import { formatBareModifierLabel } from "@/components/onboarding/onboardingTypes";
@@ -104,6 +105,7 @@ export function HotkeyStep({
                     Use {formatSuggestedShortcut(refusal.suggested)}
                   </Button>
                 ) : null}
+                <GetHelpButton problem="shortcut" />
               </AlertDescription>
             </Alert>
           ) : capturedBareModifier ? (

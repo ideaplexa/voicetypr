@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { moveWithArrows } from "@/components/onboarding/arrowKeys";
 import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import { supportsSpokenLanguage } from "@/components/onboarding/useOfflinePreparation";
@@ -174,18 +175,21 @@ export function ReadinessLocalPanel({
           </div>
         ) : <p role={error ? "alert" : undefined} className={cn("text-sm", error ? "text-destructive" : "text-muted-foreground")}>{status}</p>}
         {!ready && progress === undefined && !verifying ? (
-          <button
-            type="button"
-            aria-label={`${error ? "Retry" : "Download"} ${model.display_name}`}
-            onClick={() => {
-              if (!on) picked.current = name;
-              onDownload(name);
-            }}
-            className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-accent"
-          >
-            <Download aria-hidden="true" className="size-3.5" />
-            {error ? "Retry" : "Download"}
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              aria-label={`${error ? "Retry" : "Download"} ${model.display_name}`}
+              onClick={() => {
+                if (!on) picked.current = name;
+                onDownload(name);
+              }}
+              className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-accent"
+            >
+              <Download aria-hidden="true" className="size-3.5" />
+              {error ? "Retry" : "Download"}
+            </button>
+            {error ? <GetHelpButton problem="model-download" /> : null}
+          </div>
         ) : null}
       </div>
     );

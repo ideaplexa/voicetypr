@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import appIcon from "../../../src-tauri/icons/128x128@2x.png";
 import { PillPreview } from "@/components/discovery/PillPreview";
 import { MicrophoneSelection } from "@/components/MicrophoneSelection";
@@ -201,10 +202,11 @@ export function TryStep({
               )}
             </div>
             {download.error ? (
-              <p role="alert" className="flex items-center justify-between gap-3 text-sm text-destructive">
-                The download stopped. {failureReason(download.error)}
+              <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
+                <p className="flex-1">The download stopped. {failureReason(download.error)}</p>
+                <GetHelpButton problem="model-download" />
                 <SecondaryButton onClick={download.onRetry}>Retry</SecondaryButton>
-              </p>
+              </div>
             ) : (
               <span
                 role="progressbar"
@@ -241,6 +243,7 @@ export function TryStep({
       <section className="flex w-[560px] flex-col items-center gap-[30px]">
         <FrameHeading title="Your first tries are used up" line={reason ?? `This ${isMacOS ? "Mac" : "PC"} has had its first tries.`} />
         <PrimaryButton onClick={onSkip}>Continue</PrimaryButton>
+        {reason ? <GetHelpButton problem="first-try" /> : null}
       </section>
     );
   }
@@ -289,6 +292,7 @@ export function TryStep({
         <div role="alert" className="flex items-center gap-3 self-stretch rounded-[14px] bg-warn-bg px-4 py-3 text-left text-sm text-warn">
           <MicOff aria-hidden="true" className="size-5 shrink-0" />
           <p className="flex-1">The microphone is off for Voicetypr, so it can’t hear you yet. Switch it on, then come straight back.</p>
+          <GetHelpButton problem="microphone-permission" />
           <SecondaryButton onClick={() => void onAllowMicrophone()}>
             {isMacOS ? "Open System Settings" : "Open Privacy settings"}
           </SecondaryButton>
@@ -297,6 +301,7 @@ export function TryStep({
       {problem && !micOff ? (
         <div role="alert" className="flex items-center gap-3 self-stretch rounded-[14px] bg-warn-bg px-4 py-3 text-left text-sm text-warn">
           <p className="flex-1">{problem}</p>
+          <GetHelpButton problem="first-try" />
           <SecondaryButton
             onClick={() => {
               if (!holdToTalk) return void start("click");
@@ -375,6 +380,7 @@ function NoSound({ onRetry }: { onRetry: () => void }) {
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       </div>
       <PrimaryButton onClick={onRetry}>Try again</PrimaryButton>
+      <GetHelpButton problem="microphone" />
     </section>
   );
 }

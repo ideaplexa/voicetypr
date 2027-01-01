@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { AppMark } from "@/components/onboarding/PromiseStep";
 import { FrameHeading, PrimaryButton, QuietButton } from "@/components/onboarding/Frame";
 import { cn } from "@/lib/utils";
@@ -44,6 +45,7 @@ export function CheckFailedStep({ checking, onRecheck }: { checking: boolean; on
         <RotateCcw aria-hidden="true" className="size-4" />
         Recheck
       </PrimaryButton>
+      <GetHelpButton problem="license-check" />
     </State>
   );
 }
@@ -92,6 +94,7 @@ export function TrialUnreachableStep({
       <div className="flex flex-col items-center gap-2">
         <HaveKey onClick={onHaveKey} />
         {onBack ? <QuietButton onClick={onBack}>Edit details</QuietButton> : null}
+        <GetHelpButton problem="offline" />
       </div>
     </State>
   );

@@ -3,6 +3,7 @@ import { CircleCheck, Download } from "lucide-react";
 import type { ScreenId } from "@/components/navigation";
 import { EngineStep } from "@/components/onboarding/EngineStep";
 import { Frame, FrameChip, QuietButton, QuietNext } from "@/components/onboarding/Frame";
+import { GetHelpButton, GetHelpContext, setupReportMessage, type SetupProblem } from "@/components/onboarding/GetHelp";
 import { HotkeyStep } from "@/components/onboarding/HotkeyStep";
 import { LicenseStep } from "@/components/onboarding/LicenseStep";
 import { PolishStep } from "@/components/onboarding/PolishStep";
@@ -59,6 +60,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const [trialPending, setTrialPending] = useState(false);
   const [unlockedHere, setUnlockedHere] = useState(false);
   const [polishProvider, setPolishProvider] = useState<string | null>(null);
+  // What the report starts with: the failed step from Get help, nothing from Report a problem.
+  const [reportMessage, setReportMessage] = useState("");
+  const openReport = (message = "") => {
+    setReportMessage(message);
+    flow.onReportOpenChange(true);
+  };
 
   // The models whose failed download this screen shows with its reason and Retry; everywhere else,
   // the chip included, the toast says it.
@@ -138,13 +145,14 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
 
   const skipStep = () => void run(exits.skip);
   // A failed step names why, with its one way on: the recovery, otherwise Skip
-  // this step; null when the recovery is already on the step. Report a problem stays in the frame.
+  // this step; null when the recovery is already on the step. Get help opens the report about it.
   const stepNotice = (hint: string, action?: ReactNode, reason = flow.stepError) => reason ? (
     <div role="alert" className="flex flex-col items-center gap-3 text-center text-sm">
       <p>
         <span className="font-semibold text-foreground">{reason}</span> {hint}
       </p>
       {action !== undefined ? action : exits.canSkip ? <Button variant="outline" disabled={busy} onClick={skipStep}>Skip this step</Button> : null}
+      <GetHelpButton problem={currentStep === "shortcut" ? "shortcut" : "step"} />
     </div>
   ) : null;
 
@@ -337,7 +345,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const ready = currentStep === "buy" && (unlockedHere || licenseStatus?.status === "licensed" || licenseStatus?.status === "trial");
   const right = flow.isEditingHotkey ? null : (
     <div className="flex items-center gap-6">
-      <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>
+      <QuietButton className="py-1.5 font-normal" onClick={() => openReport()}>Report a problem</QuietButton>
       {exits.canFinishLater && !ready ? (
         <QuietButton className="py-1.5" disabled={leaveDisabled} onClick={() => void exits.finishLater()}>Finish later</QuietButton>
       ) : null}
@@ -346,8 +354,10 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   );
 
   const step = SETUP_STEPS[currentStep].progress;
+  // Like Report a problem, never offered while the shortcut editor captures keys.
+  const getHelp = flow.isEditingHotkey ? null : (problem: SetupProblem) => openReport(setupReportMessage(currentStep, problem));
   return (
-    <>
+    <GetHelpContext value={getHelp}>
       <Frame
         step={currentStep}
         progress={{ done: step, total: SETUP_TOTAL }}
@@ -371,9 +381,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
             <DialogTitle>Report a problem</DialogTitle>
             <DialogDescription>Tell us what happened. We never see your audio or transcripts.</DialogDescription>
           </DialogHeader>
-          <ReportProblemSection formOnly />
+          <ReportProblemSection formOnly initialMessage={reportMessage} />
         </DialogContent>
       </Dialog>
-    </>
+    </GetHelpContext>
   );
 };
