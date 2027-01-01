@@ -193,6 +193,16 @@ fn a_downloaded_legacy_model_keeps_running_now_until_the_user_switches() {
         (ready.model, ready.reason),
         ("cohere-transcribe-2-nano-full", Reason::AlreadyDownloaded)
     );
+    let r = route_for(mac, "ja", &["cohere-transcribe-2-8bit"], &[]);
+    assert_eq!(r.best.unwrap().model, NANO_8BIT);
+    let ready = r.ready.unwrap();
+    assert_eq!(
+        (ready.model, ready.reason),
+        ("cohere-transcribe-2-8bit", Reason::AlreadyDownloaded)
+    );
+    let r = route_for(mac, "ja", &[NANO_8BIT, "cohere-transcribe-2-8bit"], &[]);
+    assert_eq!(r.best.unwrap().model, NANO_8BIT);
+    assert_eq!(r.ready.unwrap().model, NANO_8BIT);
 }
 
 #[test]

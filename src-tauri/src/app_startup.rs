@@ -344,7 +344,7 @@ pub(crate) async fn perform_startup_checks(app: tauri::AppHandle) {
                 } else if engine == "parakeet" {
                     // Check ParakeetManager for Parakeet models
                     if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {
-                        let models = parakeet_manager.list_models();
+                        let models = parakeet_manager.list_models_for_selection(&current_model);
                         // Is the selected id a known catalog entry (downloaded or not)?
                         let model_known = models.iter().any(|m| m.name == current_model);
                         if let Some(status) = models.iter().find(|m| m.name == current_model) {

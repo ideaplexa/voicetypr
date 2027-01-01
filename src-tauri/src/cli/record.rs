@@ -274,15 +274,18 @@ pub(super) fn resolve_stream_bench_engine(
     model: &str,
     requested_engine: &str,
 ) -> Result<ParakeetStreamEngine, String> {
+    if matches!(
+        model,
+        "cohere-transcribe-2-8bit" | "cohere-transcribe-2-full"
+    ) {
+        return Err("Cohere Transcribe 2 Full has no live-preview stream".into());
+    }
     match requested_engine {
         "auto" => match model {
             "parakeet-unified-640ms" => Ok(ParakeetStreamEngine::UnifiedEnglish),
             "nemotron-multilingual-1120ms" => Ok(ParakeetStreamEngine::NemotronMultilingual),
             "cohere-transcribe-2-nano-8bit" | "cohere-transcribe-2-nano-full" => {
                 Ok(ParakeetStreamEngine::CoherePreview)
-            }
-            "cohere-transcribe-2-full" => {
-                Err("Cohere Transcribe 2 Full has no live-preview stream".into())
             }
             _ => Ok(ParakeetStreamEngine::DecodeAhead),
         },

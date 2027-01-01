@@ -4,20 +4,35 @@ use super::{
 };
 
 #[test]
-fn legacy_v2_is_listed_for_selection_repair_or_removal() {
+fn legacy_v2_and_cohere_fp16_are_listed_only_for_selection_repair_or_removal() {
     let models = catalog_for_platform("macos", "aarch64");
-    let v2 = models
-        .iter()
-        .find(|m| m.id == "parakeet-tdt-0.6b-v2")
-        .unwrap();
-    assert!(!v2.kind.listed(false, false, || false));
-    assert!(v2.kind.listed(false, true, || false));
-    assert!(v2.kind.listed(false, false, || true));
+    let hidden_ids = [
+        "parakeet-tdt-0.6b-v2",
+        "cohere-transcribe-2-nano-full",
+        "cohere-transcribe-2-full",
+    ];
+    for id in hidden_ids {
+        let model = models.iter().find(|m| m.id == id).expect(id);
+        assert!(!model.kind.listed(false, false, || false), "{id}");
+        assert!(model.kind.listed(false, true, || false), "{id}");
+        assert!(model.kind.listed(false, false, || true), "{id}");
+        assert!(model.kind.listed(true, false, || false), "{id}");
+    }
     assert!(models.iter().all(|m| m.kind.listed(true, false, || false)));
     assert!(models
         .iter()
-        .filter(|m| m.id != v2.id)
+        .filter(|m| !hidden_ids.contains(&m.id))
         .all(|m| m.kind.listed(false, false, || false)));
+
+    let fresh_cohere_rows: Vec<_> = models
+        .iter()
+        .filter(|m| m.kind.is_cohere() && m.kind.listed(false, false, || false))
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(
+        fresh_cohere_rows,
+        ["cohere-transcribe-2-nano-8bit", "cohere-transcribe-2-8bit"]
+    );
 }
 
 #[test]
@@ -53,12 +68,18 @@ fn windows_catalog_lists_v3_at_its_download_size_and_ultra_once_published() {
     assert!(models[0].files.is_empty());
     assert_eq!(V3.size(), 948_100_165);
     assert_eq!(models[0].estimated_size, V3.size());
-    assert_eq!(models[0].repo_id, "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8");
+    assert_eq!(
+        models[0].repo_id,
+        "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8-voicetypr"
+    );
     assert!(ULTRA.is_available());
     assert_eq!(models.len(), 2);
     assert_eq!(models[1].id, "parakeet-ultra");
     assert!(models[1].recommended);
-    assert_eq!(models[1].repo_id, "ideaplexa/parakeet-ultra-onnx-u8");
+    assert_eq!(
+        models[1].repo_id,
+        "ideaplexa/parakeet-ultra-onnx-u8-voicetypr"
+    );
     assert!(catalog_for_platform("windows", "aarch64").is_empty());
     assert!(catalog_for_platform("linux", "x86_64").is_empty());
     assert_eq!(
@@ -98,6 +119,7 @@ fn recommended_rows_follow_the_2026_12_27_bake_off() {
         ("parakeet-unified-640ms", false),
         ("nemotron-multilingual-1120ms", false),
         ("cohere-transcribe-2-nano-full", false),
+        ("cohere-transcribe-2-8bit", false),
         ("cohere-transcribe-2-full", false),
     ] {
         let model = AVAILABLE_MODELS
@@ -118,6 +140,10 @@ fn cohere_rows_match_the_sidecar_folders_and_only_nano_8bit_is_recommended() {
         (
             "cohere-transcribe-2-nano-full",
             "voicetypr/cohere-transcribe-2.0-nano/f16",
+        ),
+        (
+            "cohere-transcribe-2-8bit",
+            "voicetypr/cohere-transcribe-2.0/q8",
         ),
         (
             "cohere-transcribe-2-full",
@@ -152,6 +178,23 @@ fn cohere_rows_match_the_sidecar_folders_and_only_nano_8bit_is_recommended() {
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(catalog_files, pin_top_levels, "{} catalog files", model.id);
     }
+
+    let full_8bit = AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == "cohere-transcribe-2-8bit")
+        .expect("Cohere 8-bit full model");
+    assert_eq!(
+        full_8bit.repo_id,
+        "ideaplexa/cohere-transcribe-2.0-coreml-voicetypr"
+    );
+    assert_eq!(
+        full_8bit.description,
+        "Cohere's full 2B multilingual model, 8-bit, no live preview"
+    );
+    assert_eq!(full_8bit.speed_score, 6);
+    assert_eq!(full_8bit.accuracy_score, 10);
+    assert_eq!(full_8bit.estimated_size, 2_262_420_058);
+    assert!(!full_8bit.apple_silicon_only);
 
     let full = AVAILABLE_MODELS
         .iter()
@@ -210,4 +253,13 @@ fn native_streaming_models_are_in_the_catalog() {
     for undocumented in ["af", "he", "th", "nn", "sw"] {
         assert!(!multilingual.languages.contains(&undocumented));
     }
+}
+
+#[test]
+fn missing_legacy_cohere_install_keeps_its_label() {
+    assert_eq!(
+        super::display_label("cohere-transcribe-2-full"),
+        "Cohere Transcribe 2 (full)"
+    );
+    assert_eq!(super::display_label("unknown"), "unknown");
 }

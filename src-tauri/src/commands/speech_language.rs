@@ -260,6 +260,9 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
     ));
     let source_label = match cloud {
         Some(provider) => provider.display_name().to_string(),
+        None if engine == "parakeet" => {
+            crate::parakeet::models::display_label(&settings.current_model).to_owned()
+        }
         None => local
             .iter()
             .find(|(e, model, ..)| e == engine && *model == settings.current_model)

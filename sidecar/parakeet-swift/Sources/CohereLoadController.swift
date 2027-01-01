@@ -8,8 +8,8 @@ import FluidAudio
 extension ParakeetSidecar {
     /// Downloads (when asked) and loads a Cohere model. Ordinary loads are
     /// strictly non-destructive: a checksum or generation mismatch is reported
-    /// for repair, never deleted. Updates are downloaded, verified and test-
-    /// loaded in staging before the transactional swap touches the active install.
+    /// for repair, never deleted. Updates are verified in staging and
+    /// loaded once at the final path before the swap is committed.
     static func loadCohere(_ model: CohereLocalModel, forceDownload: Bool, encoder: JSONEncoder) async -> Bool {
         let pin = model.pin
         do {
@@ -24,14 +24,16 @@ extension ParakeetSidecar {
                             try await CohereModelStore.downloadPinnedFiles(pin, into: staging, progress: fileProgress)
                         }
                     },
-                    load: { staging in
+                    load: { active in
                         try await withLibraryStdoutRedirected {
                             try await CoherePipeline.loadModels(
-                                encoderDir: staging,
-                                decoderDir: staging,
-                                vocabDir: staging,
+                                encoderDir: active,
+                                decoderDir: active,
+                                vocabDir: active,
                                 model: model.fluidModel,
                                 decoderVariant: pin.decoderVariant,
+                                encoderComputeUnits: pin.encoderComputeUnits,
+                                decoderComputeUnits: pin.decoderComputeUnits,
                                 wordTimestamps: false
                             )
                         }
@@ -76,6 +78,8 @@ extension ParakeetSidecar {
                         vocabDir: installed.directory,
                         model: model.fluidModel,
                         decoderVariant: installed.pin.decoderVariant,
+                        encoderComputeUnits: installed.pin.encoderComputeUnits,
+                        decoderComputeUnits: installed.pin.decoderComputeUnits,
                         wordTimestamps: false
                     )
                 }

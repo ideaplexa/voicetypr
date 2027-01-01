@@ -273,7 +273,11 @@ fn stream_bench_auto_selects_native_model_engines() {
         resolve_stream_bench_engine("cohere-transcribe-2-nano-8bit", "auto").unwrap(),
         ParakeetStreamEngine::CoherePreview
     );
-    assert!(resolve_stream_bench_engine("cohere-transcribe-2-full", "auto").is_err());
+    for model in ["cohere-transcribe-2-8bit", "cohere-transcribe-2-full"] {
+        for engine in ["auto", "decode_ahead", "cohere_preview"] {
+            assert!(resolve_stream_bench_engine(model, engine).is_err());
+        }
+    }
     assert_eq!(
         resolve_stream_bench_engine("cohere-transcribe-2-nano-full", "cohere_preview").unwrap(),
         ParakeetStreamEngine::CoherePreview

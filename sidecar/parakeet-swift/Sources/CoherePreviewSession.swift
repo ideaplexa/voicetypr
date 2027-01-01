@@ -102,7 +102,7 @@ actor CoherePreviewSession {
 
     static func supports(_ model: SupportedModel, isLegacy: Bool) -> Bool {
         guard case .cohere(let cohere) = model else { return false }
-        return cohere != .full && !isLegacy
+        return cohere.isNano && !isLegacy
     }
 
     func ingestSamples(_ buffer: AVAudioPCMBuffer) async {
@@ -586,6 +586,7 @@ enum CoherePreviewHarness {
                   && CoherePreviewSession.supports(.cohere(.nanoFull), isLegacy: false)
                   && !CoherePreviewSession.supports(.cohere(.nano8bit), isLegacy: true)
                   && !CoherePreviewSession.supports(.cohere(.nanoFull), isLegacy: true)
+                  && !CoherePreviewSession.supports(.cohere(.full8bit), isLegacy: false)
                   && !CoherePreviewSession.supports(.cohere(.full), isLegacy: false))
 
         // Cross-session passes share one Core ML slot. While the first

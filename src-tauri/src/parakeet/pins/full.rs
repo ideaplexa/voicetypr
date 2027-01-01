@@ -68,3 +68,123 @@ pub(crate) const COHERE_FULL_F16_PIN: ParakeetModelPin = ParakeetModelPin {
     revision: COHERE_FULL_REVISION,
     files: COHERE_FULL_F16_FILES,
 };
+
+pub(crate) const COHERE_FULL_Q8_REVISION: &str = "7e55105d7e9c73699685a53df293f0227340a111";
+
+pub(crate) const COHERE_FULL_Q8_FILES: &[ParakeetPinnedFile] = &[
+    ParakeetPinnedFile {
+        filename: "alignment_tokenizer.json",
+        size: 1639617,
+        sha256: "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_alignment_head.mlmodelc/analytics/coremldata.bin",
+        size: 243,
+        sha256: "3dca19976f6a69fa514335ab7f7d331e4764de30a667963d1951167eca972fab",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_alignment_head.mlmodelc/coremldata.bin",
+        size: 738,
+        sha256: "5315c4ff415291e1e9fafe7c4a101330d1a9b2dcebab1795bfae691b15b6eee7",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_alignment_head.mlmodelc/metadata.json",
+        size: 3489,
+        sha256: "2329a33037e1c8becdfae15239b66eccc614d0e842d8d6cb77e2f7cab386acbe",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_alignment_head.mlmodelc/model.mil",
+        size: 55316,
+        sha256: "4a589f873aa1a1a67b81b2f5a68d018448879e33aef2a835ba7319f9c750f932",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_alignment_head.mlmodelc/weights/weight.bin",
+        size: 84969024,
+        sha256: "c2b334e9ea35e62542153ff8e3408cf215150f1257641a3cc64979ec2b91617f",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_cross_kv.mlmodelc/analytics/coremldata.bin",
+        size: 243,
+        sha256: "cb3554cefd2b1cd94daa244af33b02239d6d7a6ee2e7a5a312018bffd40b5744",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_cross_kv.mlmodelc/coremldata.bin",
+        size: 940,
+        sha256: "873a3fe6af81395ebbe232d27e88801e9b0053f6fcedfd50a7c7ddc8be64a56d",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_cross_kv.mlmodelc/metadata.json",
+        size: 6777,
+        sha256: "b914afd381683a0f49c56bd4a48a64b2e8412be4f68418cb054796bf94958b9d",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_cross_kv.mlmodelc/model.mil",
+        size: 43865,
+        sha256: "7e7387203ada46f0f4cc779c9445206e27aa61a024d7ad76a54de5e19e4805c5",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_cross_kv.mlmodelc/weights/weight.bin",
+        size: 33560192,
+        sha256: "6c07f51721a18b68fcea4bf4538dd88989b3cbf23ba9daa9c9b11be614a72dcb",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_decoder_cache_external_v5_int8.mlmodelc/analytics/coremldata.bin",
+        size: 243,
+        sha256: "4c9d6e635470556ed1c2610f13a95186d70fcc5ef1ffcb40c72fff2c17f29b2e",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_decoder_cache_external_v5_int8.mlmodelc/coremldata.bin",
+        size: 2079,
+        sha256: "54a4eff1c49b76f3b75a09f57fd04401313158295a29ac2a29f63785f09fbd80",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_decoder_cache_external_v5_int8.mlmodelc/metadata.json",
+        size: 18627,
+        sha256: "67677d8e900b0955cdad0e7ed9221f281d257f537be49cf7b41bdb2530367f18",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_decoder_cache_external_v5_int8.mlmodelc/model.mil",
+        size: 359615,
+        sha256: "79faa9ebfe9e0adab0e737986dbdcc2423779e5c92600c70ba22fb6c2ccd55d2",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_decoder_cache_external_v5_int8.mlmodelc/weights/weight.bin",
+        size: 151537728,
+        sha256: "bcccaa6c289fc9784566d661192069a02fadc516bf9f6ffecaf9f911d83d38ea",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_encoder_v3.mlmodelc/analytics/coremldata.bin",
+        size: 243,
+        sha256: "94cf79497b5fd5944a2b24a1e2a67f566984549a60afbf89a44a1159c77ac638",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_encoder_v3.mlmodelc/coremldata.bin",
+        size: 758,
+        sha256: "6afcea3562ded5f9ac8631aea8a0837e7dc6c048d9769de585a0d969d42e9ee5",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_encoder_v3.mlmodelc/metadata.json",
+        size: 3609,
+        sha256: "79222caa085c2e861ae2ce1091ad9e2fd31720e6df006f6b16f13a5a1a09f4b2",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_encoder_v3.mlmodelc/model.mil",
+        size: 2496309,
+        sha256: "ff880c2d029a68afe689ce633302fdc2b2dcdf3195be13f773b0c810d6904294",
+    },
+    ParakeetPinnedFile {
+        filename: "cohere_encoder_v3.mlmodelc/weights/weight.bin",
+        size: 1987398272,
+        sha256: "2a61270d1f6070034ee63ea9a0f184fe3787b7de59e54113749e2fa17fbe737c",
+    },
+    ParakeetPinnedFile {
+        filename: "vocab.json",
+        size: 322131,
+        sha256: "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076",
+    },
+];
+
+pub(crate) const COHERE_FULL_Q8_PIN: ParakeetModelPin = ParakeetModelPin {
+    revision: COHERE_FULL_Q8_REVISION,
+    files: COHERE_FULL_Q8_FILES,
+};
