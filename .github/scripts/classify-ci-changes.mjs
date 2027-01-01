@@ -27,10 +27,11 @@ const NATIVE_ONLY_PREFIXES = [
   'vulkan-device-select/',
 ];
 
-// Files embedded via include_str! in unconditional (macOS + Windows) Rust tests.
+// Files embedded via include_str! or #[path] in Rust code built on macOS and Windows.
 const CROSS_PLATFORM_EMBEDDED_NATIVE_FILES = new Set([
   'sidecar/whisper-vulkan/src/main.rs',
   'sidecar/whisper-vulkan/src/decode.rs',
+  'sidecar/whisper-vulkan/src/gaps.rs',
   'sidecar/parakeet-swift/Sources/main.swift',
   'src-tauri/tauri.windows.conf.json',
   'src-tauri/windows/installer-hooks.nsh',

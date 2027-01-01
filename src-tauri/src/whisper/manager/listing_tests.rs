@@ -64,3 +64,122 @@ fn listed_models_follow_platform_for_undownloaded_small_en() {
     assert_eq!(listed.contains_key("small.en"), !cfg!(target_os = "macos"));
     assert!(manager.get_models_status().contains_key("small.en"));
 }
+
+const Q8_FILE: &str = "large-v3-turbo-q8_0.bin";
+const Q8_SIZE: u64 = 874_188_075;
+const F16_FILE: &str = "large-v3-turbo.bin";
+const F16_SIZE: u64 = 1_624_555_275;
+
+/// A models folder holding sparse files of the given sizes.
+fn turbo_folder(files: &[(&str, u64)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, size) in files {
+        let file = std::fs::File::create(dir.path().join(name)).unwrap();
+        file.set_len(*size).unwrap();
+    }
+    dir
+}
+
+fn manager_in(dir: &tempfile::TempDir) -> WhisperManager {
+    WhisperManager::new(dir.path().to_path_buf())
+}
+
+#[test]
+fn a_new_turbo_install_downloads_the_8_bit_file() {
+    let dir = turbo_folder(&[]);
+    let manager = manager_in(&dir);
+    assert!(!manager.get_models_status()["large-v3-turbo"].downloaded);
+    assert_eq!(manager.get_model_path("large-v3-turbo"), None);
+    let (info, path) = manager.get_model_info("large-v3-turbo").unwrap();
+    assert_eq!(
+        (info.size, path),
+        (Q8_SIZE, dir.path().join("large-v3-turbo-q8_0.bin"))
+    );
+    assert!(info.url.ends_with("/ggml-large-v3-turbo-q8_0.bin"));
+}
+
+#[test]
+fn an_installed_f16_turbo_keeps_working_without_a_new_download() {
+    // With both files present the one the user already had stays in use.
+    for files in [
+        &[(F16_FILE, F16_SIZE)][..],
+        &[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)],
+    ] {
+        let dir = turbo_folder(files);
+        let manager = manager_in(&dir);
+        let f16 = dir.path().join(F16_FILE);
+        let listed = &manager.get_listed_models()["large-v3-turbo"];
+        assert!(listed.downloaded && listed.recommended);
+        assert_eq!(listed.size, F16_SIZE);
+        assert_eq!(manager.get_downloaded_model_names(), ["large-v3-turbo"]);
+        assert_eq!(manager.get_model_path("large-v3-turbo"), Some(f16.clone()));
+        assert_eq!(manager.catalog_size(&f16), Some(F16_SIZE));
+        // A download request re-checks that same file against its own checksum.
+        let (info, path) = manager.get_model_info("large-v3-turbo").unwrap();
+        assert_eq!((info.size, path), (F16_SIZE, f16));
+        assert!(info.sha256.starts_with("1fc70f77"));
+    }
+}
+
+#[test]
+fn an_installed_8_bit_turbo_resolves_to_its_own_file() {
+    // The leftover of an interrupted f16 download never wins over it.
+    let dir = turbo_folder(&[(Q8_FILE, Q8_SIZE), (F16_FILE, 1_000)]);
+    let manager = manager_in(&dir);
+    let q8 = dir.path().join(Q8_FILE);
+    assert_eq!(manager.get_model_path("large-v3-turbo"), Some(q8.clone()));
+    assert_eq!(manager.catalog_size(&q8), Some(Q8_SIZE));
+}
+
+#[test]
+fn deleting_turbo_removes_whichever_files_are_installed() {
+    let q8_partial = "large-v3-turbo-q8_0.bin.partial";
+    let f16_partial = "large-v3-turbo.bin.partial";
+    for files in [
+        &[(F16_FILE, F16_SIZE)][..],
+        &[(Q8_FILE, Q8_SIZE)],
+        &[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)],
+        &[(Q8_FILE, Q8_SIZE), (f16_partial, 500), (q8_partial, 250)],
+        &[(q8_partial, 250)],
+    ] {
+        let dir = turbo_folder(files);
+        std::fs::write(dir.path().join("large-v3.bin"), b"other model").unwrap();
+        let mut manager = manager_in(&dir);
+        manager.delete_model_file("large-v3-turbo").unwrap();
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["large-v3.bin"]);
+        assert!(!manager.get_models_status()["large-v3-turbo"].downloaded);
+        // The next install is the 8-bit file, also after deleting f16.
+        let (info, path) = manager.get_model_info("large-v3-turbo").unwrap();
+        assert_eq!((info.size, path), (Q8_SIZE, dir.path().join(Q8_FILE)));
+        assert!(manager.delete_model_file("large-v3-turbo").is_err());
+    }
+}
+
+#[test]
+fn an_f16_file_removed_behind_the_app_is_replaced_by_the_8_bit_download() {
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    let manager = manager_in(&dir);
+    std::fs::remove_file(dir.path().join(F16_FILE)).unwrap();
+    let (info, path) = manager.get_model_info("large-v3-turbo").unwrap();
+    assert_eq!((info.size, path), (Q8_SIZE, dir.path().join(Q8_FILE)));
+}
+
+#[test]
+fn installing_the_8_bit_turbo_clears_only_unusable_f16_leftovers() {
+    let partial = "large-v3-turbo.bin.partial";
+    let dir = turbo_folder(&[(F16_FILE, 1_000), (partial, 500), (Q8_FILE, Q8_SIZE)]);
+    let (q8, _) = manager_in(&dir).get_model_info("large-v3-turbo").unwrap();
+    turbo::remove_unusable_legacy(&q8, dir.path());
+    assert!(!dir.path().join(F16_FILE).exists());
+    assert!(!dir.path().join(partial).exists());
+    assert!(dir.path().join(Q8_FILE).exists());
+
+    // A complete f16 file is the user's model and is never touched.
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    turbo::remove_unusable_legacy(&q8, dir.path());
+    assert!(dir.path().join(F16_FILE).exists());
+}

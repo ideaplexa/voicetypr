@@ -201,6 +201,7 @@ describe('CI change classification', () => {
     for (const embeddedVulkan of [
       'sidecar/whisper-vulkan/src/main.rs',
       'sidecar/whisper-vulkan/src/decode.rs',
+      'sidecar/whisper-vulkan/src/gaps.rs',
     ]) {
       const vulkanEmbedded = classifyChangedFiles([embeddedVulkan]);
       assertLanes(vulkanEmbedded, {

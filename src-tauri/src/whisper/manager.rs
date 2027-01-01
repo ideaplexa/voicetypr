@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 mod download;
 #[cfg(test)]
 mod listing_tests;
+mod turbo;
 
 pub(crate) const MULTILINGUAL_SMALL: &str = "small";
 pub(crate) const MULTILINGUAL_SMALL_SIZE: u64 = 487_601_967;
@@ -75,6 +76,11 @@ pub(crate) fn is_model_listed(name: &str, downloaded: bool, is_macos: bool) -> b
     !(is_macos && name == "small.en" && !downloaded)
 }
 
+/// The file in the models folder that holds `model`.
+fn file_name(model: &ModelInfo) -> String {
+    turbo::file_name(model).map_or_else(|| format!("{}.bin", model.name), str::to_string)
+}
+
 impl WhisperManager {
     /// Validate model name to prevent path traversal and ensure it's a known model
     fn is_valid_model_name(&self, model_name: &str) -> bool {
@@ -141,24 +147,7 @@ impl WhisperManager {
             },
         );
 
-        // Removed: large-v3-q5_0 to simplify model list
-
-        models.insert(
-            "large-v3-turbo".to_string(),
-            ModelInfo {
-                name: "large-v3-turbo".to_string(),
-                display_name: "Large v3 Turbo".to_string(),
-                size: 1_624_555_275,
-                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin"
-                    .to_string(),
-                sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
-                    .to_string(),
-                downloaded: false,
-                speed_score: 7,    // 6x faster than large-v3
-                accuracy_score: 9, // Comparable to large-v2
-                recommended: true, // Recommended model
-            },
-        );
+        models.insert(turbo::TURBO.to_string(), turbo::catalog_entry());
 
         models.insert(
             "small.en".to_string(),
@@ -196,8 +185,6 @@ impl WhisperManager {
             );
         }
 
-        // Removed: large-v3-turbo-q8_0 to simplify model list
-
         let mut manager = Self { models_dir, models };
         manager.check_downloaded_models();
         manager
@@ -206,7 +193,8 @@ impl WhisperManager {
     fn check_downloaded_models(&mut self) {
         // Check each known model directly instead of scanning directory
         for (model_name, model_info) in self.models.iter_mut() {
-            let model_path = self.models_dir.join(format!("{}.bin", model_name));
+            turbo::resolve(model_info, &self.models_dir);
+            let model_path = self.models_dir.join(file_name(model_info));
             let exists = model_path.exists();
 
             if exists {
@@ -252,17 +240,23 @@ impl WhisperManager {
             return Err(format!("Invalid model name: '{}'", model_name));
         }
 
-        let model = self.models.get(model_name).ok_or(format!(
-            "Model '{}' not found in available models",
-            model_name
-        ))?;
+        let mut model = self
+            .models
+            .get(model_name)
+            .ok_or(format!(
+                "Model '{}' not found in available models",
+                model_name
+            ))?
+            .clone();
+        // The file on disk may have changed since the last status refresh.
+        turbo::resolve(&mut model, &self.models_dir);
 
         // Validate model size before downloading
         let _ = model.validated_size()?;
 
-        let output_path = self.models_dir.join(format!("{}.bin", model_name));
+        let output_path = self.models_dir.join(file_name(&model));
 
-        Ok((model.clone(), output_path))
+        Ok((model, output_path))
     }
 
     pub fn get_model_path(&self, model_name: &str) -> Option<PathBuf> {
@@ -272,23 +266,19 @@ impl WhisperManager {
             return None;
         }
 
-        if self.models.get(model_name)?.downloaded {
-            Some(self.models_dir.join(format!("{}.bin", model_name)))
-        } else {
-            None
-        }
+        let model = self.models.get(model_name)?;
+        model
+            .downloaded
+            .then(|| self.models_dir.join(file_name(model)))
     }
 
     /// Catalog size of the model stored at `model_path`; `None` for any other file.
     #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
     pub fn catalog_size(&self, model_path: &std::path::Path) -> Option<u64> {
-        let name = model_path.file_stem()?.to_str()?;
-        if !self.is_valid_model_name(name)
-            || self.models_dir.join(format!("{name}.bin")) != model_path
-        {
-            return None;
-        }
-        self.models.get(name).map(|model| model.size)
+        self.models
+            .values()
+            .find(|model| self.models_dir.join(file_name(model)) == model_path)
+            .map(|model| model.size)
     }
 
     pub fn get_models_status(&self) -> HashMap<String, ModelInfo> {
@@ -370,19 +360,23 @@ impl WhisperManager {
             return Err(format!("Invalid model name: '{}'", model_name));
         }
 
-        let path = self.models_dir.join(format!("{}.bin", model_name));
-        if !path.exists() {
+        // Turbo may have either or both final files plus interrupted staging
+        // partials; remove every matching artifact so delete leaves nothing behind.
+        let mut files = vec![format!("{model_name}.bin")];
+        if model_name == turbo::TURBO {
+            files = turbo::removable_file_names().map(str::to_string).to_vec();
+        }
+        files.retain(|file| self.models_dir.join(file).exists());
+        if files.is_empty() {
             return Err("Model file not found".to_string());
         }
-        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        let removed = files
+            .iter()
+            .try_for_each(|file| std::fs::remove_file(self.models_dir.join(file)));
 
-        // update internal flags
-        if let Some(info) = self.models.get_mut(model_name) {
-            info.downloaded = false;
-        }
-        // Also refresh to catch any other changes
+        // Refresh even after a partial failure, so status matches the disk.
         self.refresh_downloaded_status();
-        Ok(())
+        removed.map_err(|e| e.to_string())
     }
 
     /// Calculate a balanced performance score (combines speed and accuracy)

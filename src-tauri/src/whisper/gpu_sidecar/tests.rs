@@ -478,6 +478,15 @@ fn transcribe_requests_use_duration_based_timeout() {
 mod vulkan_decode;
 
 #[test]
+fn gap_recovery_ends_by_half_of_the_reply_timeout() {
+    for seconds in [0, 1, 30, 59, 60, 61, 300, 434, 435, 436, 3_600] {
+        let limit = vulkan_decode::recovery_time_limit(seconds * 16_000);
+        let timeout = transcription_timeout_for_duration(seconds as f64);
+        assert!(limit * 2 <= timeout, "{seconds}s: {limit:?} of {timeout:?}");
+    }
+}
+
+#[test]
 fn vulkan_decoder_leaves_audio_context_at_stock_default() {
     let source = include_str!("../../../../sidecar/whisper-vulkan/src/main.rs");
     let body = source

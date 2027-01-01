@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use whisper_rs::{FullParams, SamplingStrategy};
 
 /// Release mismatched weights and state before the caller allocates replacement VRAM.
@@ -18,6 +20,14 @@ pub(super) fn params<'a>() -> FullParams<'a, 'static> {
     params.set_temperature(0.0);
     params.set_temperature_inc(0.2);
     params
+}
+
+/// When the sidecar stops recovering gaps, counted from the start of its request.
+/// It is half the time the app waits for the reply (`transcription_timeout_for_duration`),
+/// so a slow GPU returns the text it has instead of losing the dictation to a timeout.
+pub(super) fn recovery_time_limit(audio_samples: usize) -> Duration {
+    let seconds = (audio_samples / 16_000) as u64;
+    Duration::from_secs(seconds.saturating_mul(2).saturating_add(30).clamp(90, 900))
 }
 
 #[cfg(test)]
