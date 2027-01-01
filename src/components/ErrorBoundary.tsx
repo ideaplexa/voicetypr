@@ -1,4 +1,4 @@
-import { AlertCircle, RefreshCw, Bug } from "lucide-react";
+import { AlertCircle, RefreshCw } from "lucide-react";
 import React, { useState } from "react";
 import { ErrorBoundary as ReactErrorBoundary, type FallbackProps } from "react-error-boundary";
 import { Button } from "./ui/button";
@@ -24,28 +24,22 @@ function ErrorFallback({ error, resetErrorBoundary }: ErrorFallbackProps) {
 
   return (
     <>
-      <div className="flex flex-col items-center justify-center min-h-[200px] p-8 space-y-4">
-        <AlertCircle className="w-12 h-12 text-destructive" />
-        <div className="text-center space-y-2">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-5 p-8 text-center">
+        <AlertCircle className="size-8 text-destructive" />
+        <div className="flex max-w-md flex-col gap-2">
           <h2 className="text-lg font-semibold">Something went wrong</h2>
-          <p className="text-sm text-muted-foreground max-w-md">
+          <p className="text-sm text-muted-foreground">
+            Try again. If it keeps happening, report it and we'll look into it.
+          </p>
+          <p className="line-clamp-3 font-mono text-xs break-words text-muted-foreground">
             {asError(error).message || "An unexpected error occurred"}
           </p>
         </div>
         <div className="flex gap-2">
-          <Button onClick={resetErrorBoundary} variant="outline" size="sm" className="gap-2">
-            <RefreshCw className="w-4 h-4" />
-            Try again
+          <Button onClick={() => setShowReportDialog(true)} variant="outline">
+            Report error
           </Button>
-          <Button
-            onClick={() => setShowReportDialog(true)}
-            variant="destructive"
-            size="sm"
-            className="gap-2"
-          >
-            <Bug className="w-4 h-4" />
-            Report Bug
-          </Button>
+          <Button onClick={resetErrorBoundary}>Try again</Button>
         </div>
       </div>
 
@@ -54,7 +48,6 @@ function ErrorFallback({ error, resetErrorBoundary }: ErrorFallbackProps) {
           error={asError(error)}
           isOpen={showReportDialog}
           onClose={() => setShowReportDialog(false)}
-          onRetry={resetErrorBoundary}
         />
       )}
     </>
