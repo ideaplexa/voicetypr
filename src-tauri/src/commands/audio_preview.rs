@@ -6,6 +6,8 @@ mod onnx;
 #[cfg(test)]
 #[path = "audio_preview_tests.rs"]
 mod tests;
+#[path = "audio_preview_tinyasr.rs"]
+pub(super) mod tinyasr;
 
 struct ParakeetPreviewStreamSink {
     app: AppHandle,

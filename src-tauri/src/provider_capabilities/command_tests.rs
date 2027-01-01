@@ -37,6 +37,7 @@ fn every_provider_has_a_stable_wire_shape() {
     let cases = [
         ("whisper", "live_preview", "prompt", false, "unknown", false),
         ("parakeet", "live_preview", "none", false, "unknown", false),
+        ("tinyasr", "live_preview", "terms", false, "unknown", false),
         ("soniox", "live_words", "structured", false, "upload_delete_attempted", false),
         ("deepgram", "live_words", "terms", false, "model_improvement_opt_out", true),
         ("openai", "after_you_stop", "terms", false, "unknown", false),

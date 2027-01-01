@@ -27,6 +27,7 @@ fn resolves_delivery_vocabulary_cleanup_and_privacy_per_model() {
         (E::Whisper, "base.en", (LivePreview, V::Prompt, false, Unknown)),
         (E::Parakeet, "parakeet-tdt-0.6b-v3", (LivePreview, V::None, false, Unknown)),
         (E::Parakeet, "cohere-transcribe-2.0-nano", (LivePreview, V::None, false, Unknown)),
+        (E::TinyAsr, "tinyasr", (LivePreview, V::Terms, false, Unknown)),
         (E::Remote, "any", (LivePreview, V::None, false, Unknown)),
     ];
     for (engine, model, expected) in cases {

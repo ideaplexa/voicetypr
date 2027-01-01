@@ -32,7 +32,10 @@ impl PreviewDisplayPolicy {
         };
         Self {
             language: (!language.is_empty()).then(|| language.into()),
-            verbatim_spacing: matches!(config.current_engine.as_str(), "whisper" | "soniox"),
+            verbatim_spacing: matches!(
+                config.current_engine.as_str(),
+                "whisper" | "soniox" | "tinyasr"
+            ),
             ..self.clone()
         }
     }

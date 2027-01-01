@@ -246,6 +246,13 @@ pub(super) fn construct(
                         setup.generation,
                         display,
                     ),
+                    "tinyasr" => tinyasr_preview::sink_factory(
+                        app,
+                        config,
+                        (tap, engine, setup.preview.live),
+                        setup.generation,
+                        display,
+                    ),
                     _ if cloud_realtime => cloud_ws::factory(
                         app,
                         config,

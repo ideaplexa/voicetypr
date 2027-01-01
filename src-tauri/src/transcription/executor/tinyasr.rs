@@ -1,5 +1,5 @@
 use crate::{
-    tinyasr::{engine, manager},
+    tinyasr::{engine, live, manager},
     transcription::{
         engine_priority,
         error::{TranscriptionError, TranscriptionErrorCode},
@@ -43,6 +43,37 @@ pub(super) async fn run(
     let token = request.cancellation.clone();
     let turn = engine_priority::held();
     let start = Instant::now();
+    let heard = match generation {
+        Some(generation) => {
+            let phrases = |language: &str| engine::context_phrases(&vocabulary, language);
+            live::FINALS
+                .take(generation, &language, phrases, &token)
+                .await
+        }
+        None => None,
+    };
+    if token.is_cancelled() {
+        return Err(super::policy::cancelled(source));
+    }
+    if let Some(heard) = heard {
+        if let Some(generation) = generation {
+            let spoken = heard.language.clone();
+            let revoked = heard.revoked;
+            // Not awaited: a next take may be loading its pack under the lock.
+            drop(tauri::async_runtime::spawn_blocking(move || {
+                engine::lock().remember_language(spoken, &revoked, generation);
+            }));
+        }
+        let audio_ms = hound::WavReader::open(&path)
+            .ok()
+            .map(|wav| u64::from(wav.duration()) / 16);
+        let waited = start.elapsed().as_millis() as u64;
+        log::info!("TinyASR live final used: waited_ms={waited}");
+        return Ok(TranscriptionResult::new(job, heard.text)
+            .with_transcript_language(Some(heard.language))
+            .with_audio_duration_ms(audio_ms)
+            .with_processing_duration_ms(Some(waited)));
+    }
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _turn = turn;
         let invalid = "Cannot read normalized audio";
@@ -52,8 +83,9 @@ pub(super) async fn run(
             .map(|s| s.map(|x| x as f32 / 32768.0))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| invalid)?;
-        let (text, language) =
-            engine::lock().decode(&dir, &samples, &language, &vocabulary, &token)?;
+        let mut engine = engine::lock();
+        let (text, language) = engine.decode(&dir, &samples, &language, &vocabulary, &token)?;
+        engine.note_decode_generation(generation);
         Ok::<_, &'static str>((text, language, samples.len() as u64 / 16))
     })
     .await

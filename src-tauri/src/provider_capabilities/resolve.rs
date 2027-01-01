@@ -141,9 +141,10 @@ fn delivery(engine: ProviderEngine, model: &str, language: Option<&str>, os: &st
 
     match engine {
         _ if !stream.supports_streaming => DeliveryMode::AfterYouStop,
-        ProviderEngine::Whisper | ProviderEngine::Parakeet | ProviderEngine::Remote => {
-            DeliveryMode::LivePreview
-        }
+        ProviderEngine::Whisper
+        | ProviderEngine::Parakeet
+        | ProviderEngine::TinyAsr
+        | ProviderEngine::Remote => DeliveryMode::LivePreview,
         _ if !stream.supports_tentative_tail => DeliveryMode::LiveTurns,
         _ => DeliveryMode::LiveWords,
     }

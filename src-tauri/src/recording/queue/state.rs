@@ -148,6 +148,8 @@ pub(crate) fn latch_cancel(state: &AppState, generation: u64) -> bool {
     if let Some(token) = &record.cancellation {
         token.cancel();
     }
+    drop(queue);
+    crate::tinyasr::live::FINALS.discard(generation);
     true
 }
 
@@ -166,6 +168,7 @@ pub(crate) struct Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
+        crate::tinyasr::live::FINALS.discard(self.generation);
         let dropped = queue().settle(self.generation, newest(self.generation));
         drop(dropped);
         changed();

@@ -1,7 +1,7 @@
 use super::{parakeet_preview_runs, parakeet_preview_sink_eligible};
 use crate::commands::audio::RecordingConfig;
 
-fn parakeet_config() -> RecordingConfig {
+pub(super) fn parakeet_config() -> RecordingConfig {
     RecordingConfig {
         show_pill_widget: true,
         pill_indicator_mode: "when_recording".to_string(),
