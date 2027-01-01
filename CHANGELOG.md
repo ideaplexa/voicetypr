@@ -1,3 +1,7 @@
+## 2.1.1
+
+* **Fixed Parakeet V3 downloads on Windows.** Parakeet V3 on Windows now downloads from Voicetypr's own Hugging Face mirror (`ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8-voicetypr`), fixing HTTP 404 download failures caused by an upstream mirror history rewrite. Existing Windows Parakeet V3 installations continue working and can update safely.
+
 ## 2.1.0
 
 * **No unsigned-app warning on macOS, and no separate VC++ or Vulkan runtime installers on Windows.** For the first time in a stable release, the Mac download is notarized, so macOS no longer shows the unidentified-developer warning. The direct Windows installer puts the Microsoft Visual C++ runtime files Voicetypr needs beside the app instead of installing them system-wide; Vulkan stays with the graphics driver.

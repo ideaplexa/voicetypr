@@ -24,10 +24,14 @@ const LABEL: &str = "Parakeet";
 pub const MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
 pub const ULTRA_ID: &str = "parakeet-ultra";
 
-// MOI-1455: where Voicetypr's own Windows exports are published. While V3's is
-// None, V3 keeps downloading istupakov's export as before; while Ultra's is
-// None, Ultra is not offered on Windows.
-const V3_PUBLISHED: Option<Published> = None;
+// MOI-1455: where Voicetypr's own Windows exports are published. The earlier
+// istupakov V3 export stays accepted, with IdeaPlexa's build offered as the update.
+// Ultra stays off in 2.1.x.
+const V3_PUBLISHED: Option<Published> = Some(Published {
+    host: "https://huggingface.co",
+    repository: "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8-voicetypr",
+    revision: "59e1015a7a6154bbde56f6cc132423634b4911cb",
+});
 const ULTRA_PUBLISHED: Option<Published> = None;
 
 /// NVIDIA Parakeet TDT V3, exported to ONNX and quantized by Voicetypr (MOI-1438).
