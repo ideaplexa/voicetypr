@@ -10,10 +10,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { CrashReportData, gatherCrashReportData, submitCrashReport } from "@/utils/crashReport";
 import { getModelDisplayName } from "@/lib/model-display";
 import { createLogger } from "@/lib/logger";
+import { REPORT_EMAIL_MAX_LENGTH, reportEmailError } from "@/lib/reportEmail";
 
 const log = createLogger("crash-report");
 
@@ -66,6 +69,8 @@ export function CrashReportDialog({
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [email, setEmail] = useState("");
+  const [emailError, setEmailError] = useState("");
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionIdRef = useRef(0);
@@ -85,6 +90,7 @@ export function CrashReportDialog({
     setIsLoading(true);
     setIsSubmitting(false);
     setSubmitError("");
+    setEmailError("");
     setCopied(false);
   };
 
@@ -151,6 +157,11 @@ export function CrashReportDialog({
   const handleSubmitReport = async () => {
     if (!crashData) return;
 
+    const trimmedEmail = email.trim();
+    const invalidEmail = reportEmailError(trimmedEmail);
+    setEmailError(invalidEmail);
+    if (invalidEmail) return;
+
     setSubmitError("");
     setCopied(false);
     clearCopyTimer();
@@ -158,7 +169,7 @@ export function CrashReportDialog({
     actionIdRef.current = actionId;
     setIsSubmitting(true);
     try {
-      const result = await submitCrashReport(crashData);
+      const result = await submitCrashReport({ ...crashData, email: trimmedEmail });
       if (actionId !== actionIdRef.current) return;
 
       if (result.success) {
@@ -217,6 +228,39 @@ export function CrashReportDialog({
           <div className="py-8 text-center text-muted-foreground">Gathering crash details...</div>
         ) : crashData ? (
           <div className="space-y-4">
+            <form
+              id="crash-report-form"
+              className="space-y-2"
+              noValidate
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleSubmitReport();
+              }}
+            >
+              <label htmlFor="crash-report-email" className="text-sm font-medium">
+                Your email
+              </label>
+              <Input
+                id="crash-report-email"
+                type="email"
+                autoComplete="email"
+                placeholder="So we can reply"
+                value={email}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  if (emailError) setEmailError("");
+                }}
+                maxLength={REPORT_EMAIL_MAX_LENGTH}
+                required
+                disabled={isSubmitting}
+                aria-invalid={Boolean(emailError)}
+                aria-describedby={emailError ? "crash-report-email-error" : undefined}
+              />
+              {emailError ? (
+                <FieldError id="crash-report-email-error">{emailError}</FieldError>
+              ) : null}
+            </form>
+
             {/* Error Message */}
             <div className="space-y-2">
               <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
@@ -313,8 +357,9 @@ export function CrashReportDialog({
               Dismiss
             </Button>
             <Button
+              type="submit"
+              form="crash-report-form"
               size="sm"
-              onClick={handleSubmitReport}
               disabled={!crashData || isLoading || isSubmitting}
               aria-busy={isSubmitting}
               className="gap-2"
