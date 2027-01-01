@@ -2,7 +2,8 @@
 public enum TdtWalkHarness {
     public static func run() throws -> Bool {
         let vocab = [0: "▁", 1: "ion", 2: " ax", 3: " axion", 4: " other", 5: " next",
-                     6: "<0xA1>", 7: "x", 8: "<blk>", 9: "▁axiom", 10: "z"]
+                     6: "<0xA1>", 7: "x", 8: "<blk>", 9: "▁axiom", 10: "z",
+                     11: " Slack", 12: " slack", 13: " CUDA", 14: " Cuda", 15: " cuda"]
         let blank = 8
         func trie(_ names: [String]) -> TdtWalk? {
             TdtWalk(names.map { CustomVocabularyTerm(text: $0) }, vocabulary: vocab, blank: blank)
@@ -62,6 +63,13 @@ public enum TdtWalkHarness {
             winner.state.hiddenState[0].intValue == 1,
             state.hiddenState[0].intValue == 37, state.cellState[0].intValue == 42,
             try trial(walk, step(4, 0), step(1, 0), plain: step(7, 0))?.frame == 1
+        else { return false }
+        guard let names = trie(["Slack", "CUDA"]),
+            try trial(names, step(11, 1, alternative: 12), boundary) == nil,
+            try trial(names, step(13, 1, alternative: 14), boundary) == nil,
+            try trial(names, step(15, 1, alternative: 14), boundary) == nil,
+            try trial(names, step(12, 1, alternative: 11), boundary)?.emissions.first?.token == 11,
+            try trial(names, step(14, 1, alternative: 13), boundary)?.emissions.first?.token == 13
         else { return false }
         return true
     }

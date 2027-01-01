@@ -44,9 +44,10 @@ controls whether Rust sends them. The benchmark launches a separate process
 with `--tdt-bias-benchmark` to test 120 entries through the same decoder.
 
 Run these in the sidecar directory with both models installed. The fixture
-check uses macOS Samantha speech for the technical terms. It compares all
-words on the three numbered FluidAudio clips and checks the near-match clip.
-It reports the difficult FLEURS surname separately.
+check compares the full text, including case and punctuation, on the three
+numbered FluidAudio clips and the near-match clip. It uses macOS Samantha
+speech for technical recall and checks that single and grouped entries
+preserve correctly spelled names. It reports the FLEURS surname separately.
 
 ```bash
 ./build.sh release
@@ -58,8 +59,9 @@ For human recall and extra absent-list checks, use the same public LibriSpeech
 subset as FluidAudio's vocabulary fixtures (CC BY 4.0, V. Panayotov, G. Chen,
 D. Povey and S. Khudanpur). This requires FFmpeg and DuckDB. Across the 70 clips
 with eligible words, the check counts distinct reference words per clip with
-six or more letters, up to 25 per clip. It requires a gain without losing any
-previously recognized target, and zero word changes with 120 distractors.
+six or more letters, up to 25 per clip. The saved spellings are lowercase.
+It requires a gain in exact matches without losing any previously recognized
+target, and identical text with 120 distractors.
 
 ```bash
 curl -fL -o .tmp/sample.parquet https://huggingface.co/datasets/hf-internal-testing/librispeech_asr_dummy/resolve/5be9148/clean/validation-00000-of-00001.parquet

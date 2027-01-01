@@ -4,6 +4,7 @@ private final class TdtWalk {
     struct Node {
         var children: [Int: Int] = [:]
         var terminal = false
+        var isCanonical = false
     }
 
     private var nodes = [Node()]
@@ -43,7 +44,7 @@ private final class TdtWalk {
             let variants = Set([word, lower, lower.prefix(1).uppercased() + lower.dropFirst(), lower.capitalized])
             for variant in variants {
                 let text = variant.split(whereSeparator: \.isWhitespace).map { "▁" + $0 }.joined()
-                add(Array(text), ids: ids, longest: longest, prefixes: &prefixes)
+                add(Array(text), canonical: variant == word, ids: ids, longest: longest, prefixes: &prefixes)
             }
         }
         if nodes.count == 1 { return nil }
@@ -52,7 +53,9 @@ private final class TdtWalk {
     // Different piece sequences can spell the same prefix. Merge them at
     // character offsets so we can follow the acoustic split without listing
     // exponentially many paths. Only add edges that can finish the term.
-    private func add(_ text: [Character], ids: [String: Int], longest: Int, prefixes: inout [String: Int]) {
+    private func add(
+        _ text: [Character], canonical: Bool, ids: [String: Int], longest: Int, prefixes: inout [String: Int]
+    ) {
         guard !text.isEmpty else { return }
         var cost = Array(repeating: Self.maxPieces + 1, count: text.count + 1)
         var edges = Array(repeating: [(Int, Int)](), count: text.count)
@@ -78,7 +81,10 @@ private final class TdtWalk {
                 }
                 offsets[end] = child
                 nodes[node].children[id] = child
-                if end == text.count { nodes[child].terminal = true }
+                if end == text.count {
+                    nodes[child].terminal = true
+                    nodes[child].isCanonical = nodes[child].isCanonical || canonical
+                }
             }
         }
     }
@@ -140,6 +146,7 @@ private final class TdtWalk {
         var score = 0.0
         var emissions = [Emission]()
         var blanks = 0
+        var isCanonical = false
     }
 
     // Compare both paths immediately BEFORE their next word/punctuation.
@@ -158,6 +165,7 @@ private final class TdtWalk {
             // both; the deep initializer copies them and drops the stale projection.
             var branch = Branch(state: try TdtDecoderState(from: state), frame: frame)
             var node = prefix
+            var plainNode: Int? = prefix
             let shared = nodes[prefix].children[alternative.0] == nil ? 0 : prefixPieces
             var step = first
             for index in 0..<(Self.maxPieces * 7 + 1) {
@@ -175,10 +183,14 @@ private final class TdtWalk {
                     (token, node, score) = pick
                 } else if index > 0 && boundaries.contains(step.label) {
                     guard !challenger || nodes[node].terminal else { return nil }
+                    branch.isCanonical = challenger ? nodes[node].isCanonical
+                        : plainNode.map { nodes[$0].isCanonical } ?? false
                     return branch
                 } else {
                     guard !challenger, let p = step.logP(step.label) else { return nil }
                     token = step.label
+                    plainNode = plainNode.flatMap { nodes[$0].children[token] }
+                        ?? (index == 0 ? nodes[0].children[token] : nil)
                     score = p
                 }
 
@@ -208,6 +220,12 @@ private final class TdtWalk {
         func spelling(_ path: Branch) -> String {
             path.emissions.compactMap { vocabulary[$0.token] }.joined()
         }
-        return spelling(other) == spelling(plain) ? nil : other
+        let proposed = spelling(other)
+        let original = spelling(plain)
+        guard !plain.isCanonical, proposed != original else { return nil }
+        // Case variants help match speech, but only the saved spelling can
+        // change the case of an otherwise correct word.
+        guard other.isCanonical || proposed.lowercased() != original.lowercased() else { return nil }
+        return other
     }
 }

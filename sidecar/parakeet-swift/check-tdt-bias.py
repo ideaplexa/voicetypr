@@ -33,17 +33,44 @@ def request(process, **command):
 
 
 def words(result):
-    return re.findall(r"\w+", result[0].casefold())
+    return re.findall(r"\w+", result[0])
 
 
-def technical_clip(directory):
-    audio = directory / "technical.aiff"
-    wav = directory / "technical.wav"
-    text = ("The list includes Clippy, PyTorch, CUDA, Vulkan, Kafka, Prometheus, "
-            "Grafana, Rust, Python and several more.")
+def synthesize(directory, stem, text):
+    audio = directory / f"{stem}.aiff"
+    wav = directory / f"{stem}.wav"
     subprocess.run(["say", "-v", "Samantha", "-o", audio], input=text, text=True, check=True)
     subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", audio, wav], check=True)
     return wav
+
+
+def casing_clips(directory):
+    terms = ("Grafana Pydantic Docker Python Kubernetes Jenkins Postgres Terraform Ansible Redis "
+             "Kafka Jupyter Tableau Slack Notion Figma Linear Stripe Shopify Vercel").split()
+    cases = [(term, template.format(term)) for template in
+             ("Yesterday {} was mentioned again in the team meeting.", "Please send the notes about {}.")
+             for term in terms]
+    cases.append(("CUDA", "Yesterday CUDA was mentioned again in the team meeting."))
+
+    def render(index):
+        term, text = cases[index]
+        return term, synthesize(directory, f"case-{index}", text)
+
+    return terms, [render(i) for i in range(len(cases))]
+
+
+def check_spelling(decode, version, cases):
+    terms, fixtures = cases
+    correct = damaged = 0
+    for term, file in fixtures:
+        if term not in words(decode(file)):
+            continue
+        correct += 1
+        group = terms if term in terms else terms + [term]
+        if term not in words(decode(file, group)) or term not in words(decode(file, [term])):
+            damaged += 1
+    print(version, "previously correct spellings damaged", damaged, "/", correct, flush=True)
+    return correct > 0 and damaged == 0
 
 
 def speech_clips(directory, source):
@@ -63,7 +90,7 @@ def speech_clips(directory, source):
     return clips
 
 
-def check(process, version, model, size, technical, clips):
+def check(process, version, model, size, technical, cases, clips):
     config = dict(model_id=model, model_version=version)
     status = request(process, type="load_model", force_download=False, **config)
     if status["type"] != "status" or not status.get("customVocabularyReady"):
@@ -85,7 +112,7 @@ def check(process, version, model, size, technical, clips):
         for name in PACKS:
             result = decode(fixture, pack(name)[:size])
             total += len(words(plain))
-            if words(plain) != words(result):
+            if plain[0] != result[0]:
                 print(version, size, fixture.name[:2], name, "changed", flush=True)
                 changed += 1
         if decode(fixture) != plain:
@@ -94,28 +121,31 @@ def check(process, version, model, size, technical, clips):
 
     vocab = FIXTURES / "Vocabulary"
     near = vocab / "sort-of-shell.wav"
-    same = words(decode(near)) == words(decode(near, ["Sora"]))
+    same = decode(near)[0] == decode(near, ["Sora"])[0]
     print(version, size, "near-match unchanged", int(same), "/ 1", flush=True)
     # Track this known hard example separately from the aggregate recall gate.
     name = vocab / "solanki.wav"
     before = words(decode(name))
     after = words(decode(name, pack(PACKS[0])[:size - 1] + ["Solanki"]))
-    print(version, size, "human surname before/after", int("solanki" in before),
-          int("solanki" in after), flush=True)
+    print(version, size, "human surname before/after", int("Solanki" in before),
+          int("Solanki" in after), flush=True)
 
     # Last two entries ensure the 120-term run really reaches beyond the cap.
     targets = ["CUDA", "Vulkan"]
     terms = [t for t in pack(PACKS[0]) if t not in targets][:size - 2] + targets
     base = words(decode(technical))
     biased = words(decode(technical, terms))
-    recovered = sum(t.lower() not in base and t.lower() in biased for t in targets)
+    recovered = sum(t not in base and t in biased for t in targets)
     print(version, size, "new technical recoveries (synthetic)", recovered, "/ 2", flush=True)
     passed = changed == 0 and same and recovered > 0
+    if size == 25:
+        passed &= check_spelling(decode, version, cases)
     if clips:
         hits = gained = lost = count = drift = 0
         pool = pack(PACKS[0]) + pack("LEGAL_EN")
         for file, reference, text in clips:
-            plain = words(decode(file))
+            original = decode(file)
+            plain = words(original)
             if size == 25:
                 guided = words(decode(file, reference))
                 hits += len(set(reference).intersection(plain))
@@ -123,8 +153,10 @@ def check(process, version, model, size, technical, clips):
                 lost += len(set(reference).intersection(plain).difference(guided))
                 count += len(reference)
             else:
-                absent = [t for t in pool if t.lower() not in text and t.lower() not in plain][:size]
-                drift += words(decode(file, absent)) != plain
+                absent = [t for t in pool if t.lower() not in text and t.lower() not in original[0].lower()][:size]
+                if len(absent) != size:
+                    raise RuntimeError("insufficient absent terms")
+                drift += decode(file, absent)[0] != original[0]
         if size == 25:
             print(version, "human reference hits", hits, "->", hits + gained - lost,
                   "/", count, "lost", lost, flush=True)
@@ -142,12 +174,15 @@ if __name__ == "__main__":
     args = parser.parse_args()
     passed = True
     with tempfile.TemporaryDirectory() as scratch:
-        technical = technical_clip(Path(scratch))
+        technical = synthesize(Path(scratch), "technical",
+                               "The list includes Clippy, PyTorch, CUDA, Vulkan, Kafka, Prometheus, "
+                               "Grafana, Rust, Python and several more.")
+        cases = casing_clips(Path(scratch))
         clips = speech_clips(Path(scratch), args.librispeech) if args.librispeech else []
         for size, flags in [(25, []), (120, ["--tdt-bias-benchmark"])]:
             with subprocess.Popen([BINARY, *flags], text=True, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as sidecar:
                 for version, model in MODELS:
-                    passed &= check(sidecar, version, model, size, technical, clips)
+                    passed &= check(sidecar, version, model, size, technical, cases, clips)
     if not passed:
         raise SystemExit("fixture gate failed")
