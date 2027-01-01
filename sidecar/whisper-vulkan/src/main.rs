@@ -94,7 +94,8 @@ enum Response<'a> {
 
 struct CachedContext {
     model_path: String,
-    /// Reusable decode state for the single-threaded request loop; declared
+    /// Reusable decode state for the single-threaded request loop. Loading
+    /// fills it; only a failed or stopped decode leaves it empty. Declared
     /// before `context` so it drops before the underlying `WhisperContext`.
     state: Option<whisper_rs::WhisperState>,
     context: WhisperContext,
@@ -390,6 +391,9 @@ fn handle_request(
     }
 }
 
+/// Reads the backend choice from whisper.cpp's log, its only report of a silent
+/// CPU fallback. All three lines come from `whisper_backend_init_gpu`, which runs
+/// in `whisper_init_state`; loading the weights alone never logs them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct VulkanBackendLogObserver {
     saw_using_vulkan: bool,
@@ -411,8 +415,12 @@ impl VulkanBackendLogObserver {
         }
     }
 
+    fn saw_fallback(&self) -> bool {
+        self.saw_no_gpu || self.saw_init_failed
+    }
+
     fn is_confirmed(&self) -> bool {
-        self.saw_using_vulkan && !self.saw_no_gpu && !self.saw_init_failed
+        self.saw_using_vulkan && !self.saw_fallback()
     }
 
     fn rejection_reason(&self) -> &'static str {
@@ -449,6 +457,8 @@ struct WhisperLogObserverGuard;
 
 impl WhisperLogObserverGuard {
     fn install(observer: &mut VulkanBackendLogObserver) -> Self {
+        // `whisper_log_set` also calls `ggml_log_set`, so this one call covers
+        // ggml's own messages too.
         // SAFETY: `observer` outlives this guard, and `Drop` clears both
         // whisper.cpp and ggml log callbacks before `observer` can be dropped.
         unsafe {
@@ -472,6 +482,42 @@ impl Drop for WhisperLogObserverGuard {
     }
 }
 
+/// Loads the weights, then creates the decode state. whisper.cpp picks and
+/// initializes its backend only in the second step.
+fn load_context_and_state(
+    model_path: &str,
+    params: WhisperContextParameters,
+) -> Result<(WhisperContext, whisper_rs::WhisperState), String> {
+    let context = WhisperContext::new_with_params(model_path, params)
+        .map_err(|err| format!("failed to load Vulkan Whisper context: {err}"))?;
+    let state = context
+        .create_state()
+        .map_err(|err| format!("failed to create Vulkan Whisper state: {err}"))?;
+    Ok((context, state))
+}
+
+/// Accepts a load only when `observer` confirmed Vulkan (`None`: CI CPU mode).
+/// A CPU fallback is `gpu_unsuitable`, which the host treats as permanent for the
+/// session; any other failure, such as running out of GPU memory, keeps the
+/// retryable `load_error_code`. A rejected load is dropped, freeing its memory.
+fn qualify_load<T>(
+    loaded: Result<T, String>,
+    observer: Option<&VulkanBackendLogObserver>,
+    load_error_code: &'static str,
+) -> Result<T, ContextError> {
+    let unsuitable = |observer: &VulkanBackendLogObserver| {
+        ContextError::new("gpu_unsuitable", observer.rejection_reason())
+    };
+    if let Some(observer) = observer.filter(|observer| observer.saw_fallback()) {
+        return Err(unsuitable(observer));
+    }
+    let loaded = loaded.map_err(|message| ContextError::new(load_error_code, message))?;
+    match observer {
+        Some(observer) if !observer.is_confirmed() => Err(unsuitable(observer)),
+        _ => Ok(loaded),
+    }
+}
+
 fn ensure_context<'a>(
     cache: &'a mut Option<CachedContext>,
     model_path: &str,
@@ -491,27 +537,15 @@ fn ensure_context<'a>(
         params.use_gpu(use_gpu);
 
         let mut observer = VulkanBackendLogObserver::default();
-        let context = {
+        let loaded = {
             let _guard = use_gpu.then(|| WhisperLogObserverGuard::install(&mut observer));
-            WhisperContext::new_with_params(model_path, params).map_err(|err| {
-                ContextError::new(
-                    load_error_code,
-                    format!("failed to load Vulkan Whisper context: {err}"),
-                )
-            })?
+            load_context_and_state(model_path, params)
         };
-
-        if use_gpu && !observer.is_confirmed() {
-            drop(context);
-            return Err(ContextError::new(
-                "gpu_unsuitable",
-                observer.rejection_reason(),
-            ));
-        }
+        let (context, state) = qualify_load(loaded, use_gpu.then_some(&observer), load_error_code)?;
 
         cache.replace(CachedContext {
             model_path: model_path.to_string(),
-            state: None,
+            state: Some(state),
             context,
         });
     }
@@ -1049,10 +1083,11 @@ fn write_response(output: &mut impl Write, response: &Response<'_>) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::{
-        cancelled_response, encode_env_cstring, evaluate_probe_encode, handle_request,
-        is_test_cpu_fallback_requested, read_requests, sanitize_initial_prompt, serve,
-        validate_device_selection, Cancelled, ContextError, DeviceSelection, Request, Response,
-        Segment, VulkanBackendLogObserver, NO_CANCEL, PROBE_MAX_ENCODE_MS,
+        cancelled_response, encode_env_cstring, ensure_context, evaluate_probe_encode,
+        handle_request, is_test_cpu_fallback_requested, qualify_load, read_requests,
+        sanitize_initial_prompt, serve, validate_device_selection, Cancelled, ContextError,
+        DeviceSelection, Request, Response, Segment, VulkanBackendLogObserver, NO_CANCEL,
+        PROBE_MAX_ENCODE_MS,
     };
     use std::sync::atomic::AtomicU64;
     use std::sync::Arc;
@@ -1306,24 +1341,158 @@ mod tests {
         assert!(encode_env_cstring("bad\0val").is_err());
     }
 
+    fn observed(lines: &[&str]) -> VulkanBackendLogObserver {
+        let mut observer = VulkanBackendLogObserver::default();
+        for line in lines {
+            observer.observe(line);
+        }
+        observer
+    }
+
+    /// whisper.cpp 1.8.3 lines from `whisper_init_from_file_with_params_no_state`.
+    const WEIGHT_LOAD_LOG: &[&str] = &[
+        "whisper_init_from_file_with_params_no_state: loading model from 'C:\\models\\ggml-large-v3-turbo-q8_0.bin'\n",
+        "whisper_init_with_params_no_state: use gpu    = 1\n",
+        "whisper_init_with_params_no_state: gpu_device = 0\n",
+        "whisper_init_with_params_no_state: devices    = 2\n",
+        "whisper_init_with_params_no_state: backends   = 2\n",
+        "ggml_vulkan: Found 1 Vulkan devices:\n",
+        "whisper_model_load:      Vulkan0 total size =   873.55 MB\n",
+        "whisper_model_load: model size    =  873.55 MB\n",
+    ];
+
     #[test]
-    fn vulkan_backend_log_observer_requires_positive_confirmation() {
-        let mut ok = VulkanBackendLogObserver::default();
-        ok.observe("whisper_backend_init_gpu: using Vulkan0 backend\n");
-        assert!(ok.is_confirmed());
+    fn weight_load_log_alone_never_confirms_vulkan() {
+        let observer = observed(WEIGHT_LOAD_LOG);
+        assert_eq!(observer, VulkanBackendLogObserver::default());
+        assert!(!observer.is_confirmed());
+    }
 
-        let mut no_gpu = VulkanBackendLogObserver::default();
-        no_gpu.observe("whisper_backend_init_gpu: no GPU found\n");
+    #[test]
+    fn state_init_log_decides_the_backend() {
+        let with_state = |lines: &[&str]| observed(&[WEIGHT_LOAD_LOG, lines].concat());
+
+        for name in ["Vulkan", "Vulkan0", "Vulkan1"] {
+            let using = format!("whisper_backend_init_gpu: using {name} backend\n");
+            let ok = with_state(&[
+                "whisper_backend_init_gpu: device 0: Vulkan0 (type: 2)\n",
+                "whisper_backend_init_gpu: found GPU device 0: Vulkan0 (type: 2, cnt: 0)\n",
+                &using,
+                "whisper_init_state: kv self size  =   10.49 MB\n",
+            ]);
+            assert!(ok.is_confirmed(), "{name}");
+
+            // whisper.cpp logs "using" first, then falls back to CPU.
+            let failed = format!("whisper_backend_init_gpu: failed to initialize {name} backend\n");
+            let init_failed = with_state(&[&using, &failed]);
+            assert!(!init_failed.is_confirmed(), "{name}");
+            assert!(init_failed.saw_fallback(), "{name}");
+        }
+
+        let no_gpu = with_state(&[
+            "whisper_backend_init_gpu: device 0: CPU (type: 0)\n",
+            "whisper_backend_init_gpu: no GPU found\n",
+        ]);
         assert!(!no_gpu.is_confirmed());
+        assert!(no_gpu.saw_fallback());
 
-        let mut init_failed = VulkanBackendLogObserver::default();
-        init_failed.observe("whisper_backend_init_gpu: using Vulkan0 backend\n");
-        init_failed.observe("whisper_backend_init_gpu: failed to initialize Vulkan0 backend\n");
-        assert!(!init_failed.is_confirmed());
+        for other in ["CPU", "BLAS"] {
+            let line = format!("whisper_backend_init: using {other} backend\n");
+            assert!(!with_state(&[&line]).is_confirmed(), "{other}");
+        }
+    }
 
-        let mut missing = VulkanBackendLogObserver::default();
-        missing.observe("whisper_init_state: kv self size = 12.00 MB\n");
-        assert!(!missing.is_confirmed());
+    #[test]
+    fn load_qualification_classifies_failures_and_frees_rejected_loads() {
+        let confirmed = observed(&["whisper_backend_init_gpu: using Vulkan0 backend\n"]);
+        let fell_back = observed(&["whisper_backend_init_gpu: no GPU found\n"]);
+        let silent = VulkanBackendLogObserver::default();
+        let code = |result: Result<(), ContextError>| result.unwrap_err().code;
+
+        assert_eq!(qualify_load(Ok(7), Some(&confirmed), "probe_failed"), Ok(7));
+        // CI CPU mode has no observer.
+        assert_eq!(qualify_load(Ok(7), None, "probe_failed"), Ok(7));
+
+        // Out of memory after Vulkan came up stays retryable.
+        let oom = || Err("failed to create Vulkan Whisper state".to_string());
+        assert_eq!(
+            code(qualify_load(oom(), Some(&confirmed), "context_failed")),
+            "context_failed"
+        );
+        assert_eq!(
+            code(qualify_load(oom(), Some(&silent), "context_failed")),
+            "context_failed"
+        );
+        assert_eq!(
+            code(qualify_load(oom(), Some(&fell_back), "context_failed")),
+            "gpu_unsuitable"
+        );
+
+        for observer in [&fell_back, &silent] {
+            let weights = std::rc::Rc::new(());
+            let alive = std::rc::Rc::downgrade(&weights);
+            let rejected = qualify_load(Ok(weights), Some(observer), "probe_failed");
+            assert_eq!(rejected.unwrap_err().code, "gpu_unsuitable");
+            assert!(alive.upgrade().is_none());
+        }
+    }
+
+    /// A header-only Whisper model. whisper.cpp accepts a file without tensors
+    /// ("assuming empty model for testing"), enough to load and create a state.
+    fn write_empty_model(path: &std::path::Path) {
+        const MAGIC: i32 = 0x6767_6d6c;
+        // n_vocab, audio ctx/state/head/layer, text ctx/state/head/layer, n_mels, ftype
+        const HPARAMS: [i32; 11] = [51864, 1500, 64, 1, 4, 448, 64, 1, 4, 80, 1];
+        const MEL_FILTERS: [i32; 2] = [80, 201];
+        let mut bytes = Vec::new();
+        for value in [MAGIC].iter().chain(&HPARAMS).chain(&MEL_FILTERS) {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.resize(bytes.len() + 80 * 201 * size_of::<f32>(), 0);
+        bytes.extend_from_slice(&0_i32.to_le_bytes()); // stored vocabulary
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// One test, because whisper.cpp's log callback is process-wide.
+    #[test]
+    fn loading_creates_the_state_while_the_backend_is_observed() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let paths = ["a", "b"].map(|name| dir.join(format!("voicetypr-empty-{pid}-{name}.bin")));
+        for path in &paths {
+            write_empty_model(path);
+        }
+        let [first, second] = paths.each_ref().map(|path| path.to_str().unwrap());
+        let mut cache = None;
+
+        let cpu = Ok(DeviceSelection::TestCpuFallback);
+        let cached = ensure_context(&mut cache, first, &cpu, "context_failed")
+            .unwrap_or_else(|err| panic!("CPU mode should load: {err:?}"));
+        assert!(cached.state.is_some());
+
+        // Without a GPU the load must be refused for the backend whisper.cpp
+        // reported, which proves state creation ran under the observer. On a
+        // machine with a GPU the same load succeeds with its state ready.
+        let gpu = Ok(DeviceSelection::VulkanDevice(0));
+        let refused = match ensure_context(&mut cache, second, &gpu, "context_failed") {
+            Ok(cached) => {
+                assert!(cached.state.is_some());
+                None
+            }
+            Err(err) => Some(err),
+        };
+        if let Some(err) = refused {
+            assert_eq!(err.code, "gpu_unsuitable");
+            assert_ne!(
+                err.message,
+                VulkanBackendLogObserver::default().rejection_reason()
+            );
+            assert!(cache.is_none());
+        }
+
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]
