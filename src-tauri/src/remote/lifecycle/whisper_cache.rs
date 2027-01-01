@@ -1,31 +1,22 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
-// The ONNX loader needs to evict the remote Whisper model even while the
-// manager is awaiting a draining request. Never hold this registry lock while
-// waiting for the cache or doing model work.
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-static REMOTE_WHISPER_CACHE: Mutex<Option<Arc<Mutex<crate::whisper::cache::TranscriberCache>>>> =
-    Mutex::new(None);
+use crate::whisper::cache::TranscriberCache;
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(crate) fn remote_whisper_cache_handle(
-) -> Option<Arc<Mutex<crate::whisper::cache::TranscriberCache>>> {
-    let handle = REMOTE_WHISPER_CACHE
+// Pressure and the Windows ONNX loader may need the cache while the manager
+// is draining requests. The registry must not extend a Metal model's lifetime
+// past server shutdown. Never hold its lock during cache or model work.
+static REMOTE_WHISPER_CACHE: Mutex<Weak<Mutex<TranscriberCache>>> = Mutex::new(Weak::new());
+
+pub(crate) fn remote_whisper_cache_handle() -> Option<Arc<Mutex<TranscriberCache>>> {
+    REMOTE_WHISPER_CACHE
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .clone();
-    handle
+        .upgrade()
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(super) fn set_remote_whisper_cache_handle(
-    handle: Option<Arc<Mutex<crate::whisper::cache::TranscriberCache>>>,
-) {
-    let previous = std::mem::replace(
-        &mut *REMOTE_WHISPER_CACHE
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()),
-        handle,
-    );
-    drop(previous);
+pub(super) fn set_remote_whisper_cache_handle(handle: Option<Arc<Mutex<TranscriberCache>>>) {
+    *REMOTE_WHISPER_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) =
+        handle.as_ref().map(Arc::downgrade).unwrap_or_default();
 }

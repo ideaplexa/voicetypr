@@ -866,13 +866,13 @@ struct DecodeAheadPlanner {
         return firstDrop
     }
 
-    func needsLiveDecode() -> Bool {
+    func needsLiveDecode(step: Int = Self.stepSamples) -> Bool {
         let availableEnd = min(end, windowStart + Self.maxWindow)
         guard availableEnd - windowStart >= Self.minSamples else { return false }
         if availableEnd == lastDecodeEnd {
             return end > lastAttemptInputEnd && windowStart == lastAttemptWindowStart
         }
-        return availableEnd - lastDecodeEnd >= Self.stepSamples
+        return availableEnd - lastDecodeEnd >= step
             || (availableEnd == windowStart + Self.maxWindow && availableEnd > lastDecodeEnd)
     }
 
@@ -1331,10 +1331,19 @@ actor DecodeAheadAsrSession {
         }
     }
 
-    func needsLiveDecode() -> Bool { manager != nil && planner.needsLiveDecode() }
+    // Only delay optional passes. The drain at stop uses nextWindow(finalizing:)
+    // directly and always receives the entire input.
+    func needsLiveDecode() -> Bool {
+        guard manager != nil else { return false }
+        switch ProcessInfo.processInfo.thermalState {
+        case .critical: return false
+        case .serious: return planner.needsLiveDecode(step: 2 * DecodeAheadPlanner.stepSamples)
+        default: return planner.needsLiveDecode()
+        }
+    }
 
     func runLiveDecodeIfNeeded() async -> Bool {
-        guard !Task.isCancelled, let manager = manager,
+        guard !Task.isCancelled, needsLiveDecode(), let manager = manager,
               let window = planner.nextWindow() else { return false }
         let attemptInputEnd = planner.end
         let generation = emissionGeneration
@@ -1463,6 +1472,14 @@ enum DecodeAheadV2Harness {
         }
 
         let one = ("▁One", 2.0, 2.4)
+        var hot = DecodeAheadPlanner()
+        _ = pass(&hot, endSeconds: 2, words: [one])
+        hot.append(Array(repeating: Float(0), count: DecodeAheadPlanner.stepSamples))
+        let delayed = !hot.needsLiveDecode(step: 2 * DecodeAheadPlanner.stepSamples)
+        let due = hot.needsLiveDecode()
+        let finalEnd = hot.nextWindow(finalizing: true)?.endAbs
+        check("serious_delays_live_only", due && delayed && finalEnd == hot.end)
+
         var agreement = DecodeAheadPlanner()
         let first = pass(&agreement, endSeconds: 5.0, words: [one])
         let second = pass(&agreement, endSeconds: 5.5, words: [one])

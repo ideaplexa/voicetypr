@@ -13,14 +13,10 @@ impl ParakeetManager {
     /// sidecar and never unloads the transcription model; a busy sidecar is
     /// left to its ordinary idle unload rather than blocking transcription.
     #[cfg(target_os = "macos")]
-    pub async fn unload_light(&self) -> bool {
+    pub async fn unload_light(&self, wait: std::time::Duration) -> bool {
         match self
             .client
-            .send_when_free(
-                &ParakeetCommand::LightUnload {},
-                std::time::Duration::from_secs(2),
-                || true,
-            )
+            .send_when_free(&ParakeetCommand::LightUnload {}, wait, || true)
             .await
         {
             crate::parakeet::sidecar::SlotRun::NoChild => true,

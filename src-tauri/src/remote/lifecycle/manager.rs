@@ -14,7 +14,6 @@ use super::super::transcription::{
 };
 use super::handle::{BindingResult, ServerHandle};
 use super::tls_stream::{tls_incoming, PermittedTlsStream};
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use super::whisper_cache::set_remote_whisper_cache_handle;
 
 /// Server lifecycle manager
@@ -131,7 +130,6 @@ impl RemoteServerManager {
             shared_state.clone(),
             app_handle.clone(),
         );
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let whisper_cache = context.whisper_cache_handle();
         context.tls_fingerprint = Some(fingerprint.clone());
         let stream_shutdown = context.stream_shutdown.clone();
@@ -308,10 +306,7 @@ impl RemoteServerManager {
             binding_results,
             discovery_handle,
         });
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            set_remote_whisper_cache_handle(Some(whisper_cache));
-        }
+        set_remote_whisper_cache_handle(Some(whisper_cache));
 
         log::info!(
             "⏱️ [SERVER TIMING] Server STARTED - total: {}ms (port={}, model='{}')",
@@ -346,10 +341,7 @@ impl RemoteServerManager {
         self.config = None;
         self.shared_state = None;
         self.client_activity = None;
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            set_remote_whisper_cache_handle(None);
-        }
+        set_remote_whisper_cache_handle(None);
     }
 
     /// Update the model being served (without restarting server)

@@ -469,6 +469,18 @@ impl NanoMetal {
         }
     }
 
+    /// Unlike release(), never signal or queue behind a running worker.
+    pub(crate) async fn evict_if_idle(&self) -> bool {
+        let Ok(mut session) = self.session.try_lock() else {
+            return false;
+        };
+        let Some(worker) = session.worker.take() else {
+            return false;
+        };
+        worker.shutdown().await;
+        true
+    }
+
     /// Exit teardown, before analytics shut down: a take in flight is
     /// cancelled, then the worker is asked to exit and killed if it does not.
     /// A worker this cannot reach in time still exits on its own when the

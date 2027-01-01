@@ -14,6 +14,68 @@ use super::ParakeetManager;
 const NANO_CPU_MODEL: &str = "cohere-transcribe-2-nano-8bit";
 
 impl ParakeetManager {
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn evict_idle_models(&self, app: &tauri::AppHandle) -> usize {
+        use crate::parakeet::{messages::ParakeetCommand, sidecar::SlotRun};
+
+        if self.real_transcription_busy(app) {
+            return 0;
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            if self.nano_metal.evict_if_idle().await {
+                // Nano and Core ML are mutually exclusive.
+                return 1;
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        let Some(_session) = self.nano_metal.try_lock_session() else {
+            return 0;
+        };
+        if !self.client.has_idle_model() {
+            return 0;
+        }
+        let result = self
+            .client
+            .send_when_free(
+                &ParakeetCommand::UnloadModel {},
+                std::time::Duration::ZERO,
+                || !self.real_transcription_busy(app),
+            )
+            .await;
+        if matches!(result, SlotRun::Ran(Ok(_))) {
+            self.keep_warm.model_unloaded();
+            return 1;
+        }
+        0
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) async fn evict_idle_models(&self, _: &tauri::AppHandle) -> usize {
+        let Ok(_gate) = crate::parakeet::onnx::LOCAL_MODEL_GATE.try_lock() else {
+            return 0;
+        };
+        if self.nano_metal.evict_if_idle().await {
+            return 1;
+        }
+        if !self.onnx.holds_model() {
+            return 0;
+        }
+        // A set stop flag declines immediately if any admitted take remains.
+        self.onnx
+            .unload_after_takes(&std::sync::atomic::AtomicBool::new(true))
+            .await;
+        usize::from(!self.onnx.holds_model())
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    pub(crate) async fn evict_idle_models(&self, _: &tauri::AppHandle) -> usize {
+        0
+    }
+
     /// The Nano Metal pilot's worker serves this model under the current
     /// settings: Core ML is not loaded for it ahead of time, only on the
     /// pilot's first fallback. The language is the one a desktop take sends.

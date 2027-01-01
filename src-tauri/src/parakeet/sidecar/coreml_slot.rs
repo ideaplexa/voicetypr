@@ -435,10 +435,16 @@ done
         ));
 
         // UnloadModel clears sidecar.loaded_model on the live child; next call reloads.
+        assert!(client.has_idle_model());
+        {
+            let _lease = client.inner.write().await;
+            assert!(!client.has_idle_model(), "a live stream owns the slot");
+        }
         let unloaded = client
             .send_when_free(&ParakeetCommand::UnloadModel {}, Duration::ZERO, || true)
             .await;
         assert!(matches!(unloaded, SlotRun::Ran(Ok(_))));
+        assert!(!client.has_idle_model(), "an empty child is not a model");
 
         let third = client
             .transcribe_ensuring_loaded_with(

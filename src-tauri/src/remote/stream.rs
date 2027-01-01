@@ -338,6 +338,13 @@ async fn session<T: ServerContext + 'static>(
             _ = tokio::time::sleep_until(last + idle) => return Err(("idle", 1008)),
             _ = ping.tick() => send(ws, Message::ping(vec![])).await?,
             _ = tick.tick(), if preview.is_none() && data.len() > seen => {
+                // Only delay the optional tail decode. Finalization below
+                // still sees the complete recording, including skipped ticks.
+                match crate::runtime_pressure::power().preview_multiplier() {
+                    None => continue,
+                    Some(2) => tick.reset_after(cadence * 2),
+                    _ => {}
+                }
                 // One native preview job globally across reconnects; skip under pressure.
                 let Ok(preview_permit) = preview_slot.clone().try_acquire_owned() else {
                     continue;

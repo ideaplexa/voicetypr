@@ -168,6 +168,14 @@ impl Light {
         accept(formatted, tagged)
     }
 
+    pub(crate) async fn unload_if_idle(&self) -> bool {
+        // A detached load still owns the read lease after a take times out.
+        let Ok(_exclusive) = self.installed.try_write() else {
+            return false;
+        };
+        self.engine.unload_if_idle().await
+    }
+
     /// Drop a resident engine session so delivery can replace its files; unlike
     /// shutdown, later takes may load the replacement.
     pub(crate) async fn unload(&self) {
@@ -206,6 +214,10 @@ mod engine {
             _install_lease: OwnedRwLockReadGuard<()>,
         ) -> Result<String, Reason> {
             Err(Reason::Unsupported)
+        }
+
+        pub(super) async fn unload_if_idle(&self) -> bool {
+            false
         }
 
         pub(super) async fn unload(&self) {}
@@ -379,6 +391,15 @@ mod engine {
                 result
             });
             task.await.unwrap_or(Err(Reason::Crash))
+        }
+
+        pub(super) async fn unload_if_idle(&self) -> bool {
+            let shared = self.0.clone();
+            tokio::task::spawn_blocking(move || {
+                shared.ready.load(Ordering::SeqCst) && shared.unload()
+            })
+            .await
+            .unwrap_or(false)
         }
 
         pub(super) async fn unload(&self) {

@@ -185,6 +185,9 @@ pub(super) fn parakeet_stream_engine_for_app(
     app: &AppHandle,
     model_name: &str,
 ) -> Option<ParakeetStreamEngine> {
+    // Recording-start prefetch must also see a thermally declined stream:
+    // the hotkey then warms the model itself instead of relying on the stream.
+    crate::runtime_pressure::power().preview_multiplier()?;
     let (cohere_install_is_legacy, nano_metal_serves) =
         if crate::parakeet::models::is_cohere_nano_model(model_name) {
             let manager = app.try_state::<ParakeetManager>()?;
@@ -431,6 +434,7 @@ pub(super) fn build_whisper_stream_sink_factory(
         return None;
     }
 
+    crate::runtime_pressure::power().preview_multiplier()?;
     let app = app.clone();
     let model_name = config.current_model.clone();
     let language = {

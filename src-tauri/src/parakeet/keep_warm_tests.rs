@@ -482,3 +482,38 @@ fn reload_is_logged_separately() {
         assert_eq!(reload.log_fields(wait, inference), None);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn constrained_power_skips_idle_heartbeats_but_keeps_hotkey_warm() {
+    use crate::runtime_pressure::{Power, Thermal};
+
+    struct Constrained(Power);
+    impl WarmTarget for Constrained {
+        fn power(&self) -> Power {
+            self.0
+        }
+        fn busy(&self) -> bool {
+            false
+        }
+        fn warm(&self) -> WarmFuture<'_> {
+            panic!("unexpected idle inference")
+        }
+    }
+
+    for (low, thermal) in [
+        (true, Thermal::Nominal),
+        (false, Thermal::Serious),
+        (false, Thermal::Critical),
+    ] {
+        let keep = KeepWarm::default();
+        keep.model_loaded();
+        let target = Constrained(Power { low, thermal });
+        tokio::select! {
+            _ = keep.heartbeat(&target) => panic!("heartbeat exited"),
+            () = tokio::time::sleep(HEARTBEAT_INTERVAL * 2 + Duration::from_secs(1)) => {}
+        }
+        let take = Take::new();
+        keep.recording_start(&*take).await;
+        assert_eq!(take.warm_starts(), [Duration::ZERO]);
+    }
+}

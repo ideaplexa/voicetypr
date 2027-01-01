@@ -116,8 +116,9 @@ coreaudio-sys = "0.2"
 media-remote = "0.3"
 plist = "1"
 objc2 = "0.6.4"
+dispatch2 = "0.3.1"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSButton", "NSControl", "NSCursor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSString", "NSGeometry"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSString", "NSGeometry", "NSProcessInfo"] }
 # Local Light tagger tokenizer (the Core ML tagger runs in the Parakeet sidecar).
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 
@@ -159,6 +160,8 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Threading",
+    "Win32_System_Power",
+    "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_DataExchange",
 ] }

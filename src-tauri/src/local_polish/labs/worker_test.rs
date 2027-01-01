@@ -185,3 +185,23 @@ pub(in super::super) async fn slow_cold_then_warm() -> Attempt {
     assert_reaped(pid);
     attempt
 }
+
+#[tokio::test]
+async fn pressure_reaps_only_a_parked_helper_without_revoking_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let labs = Labs::new(root.path()).unwrap();
+    labs.set_enabled(true);
+    let model = Arc::new(RwLock::new(()));
+    let (child, pid) = loaded(&model, SocketAddrV4::new(Ipv4Addr::LOCALHOST, 2)).await;
+    let mut slot = labs.worker.slot.lock().await;
+    let gate = labs.worker.admission.lock().unwrap().clone().unwrap();
+    Worker::park(&labs.worker.slot, &mut slot, child, gate.clone());
+    assert!(!labs.unload_if_idle().await);
+    assert!(!slot.as_mut().unwrap().server.exited());
+    drop(slot);
+    assert!(labs.unload_if_idle().await);
+    assert_reaped(pid);
+    assert!(!gate.is_cancelled());
+    assert!(model.try_write().is_ok());
+    assert!(!labs.unload_if_idle().await);
+}

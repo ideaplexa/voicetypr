@@ -617,3 +617,15 @@ fn seconds_to_duration_ms_rejects_invalid_values() {
     assert_eq!(seconds_to_duration_ms(f64::NAN), None);
     assert_eq!(seconds_to_duration_ms(0.0), Some(0));
 }
+
+#[tokio::test]
+async fn memory_pressure_never_aborts_a_leased_process() {
+    let client = super::GpuSidecarClient::new();
+    let mut lease = client.process.lock().await;
+    *lease = Some(idle_process());
+    assert!(!client.unload_if_idle().await);
+    assert!(lease.as_mut().unwrap().child.try_wait().unwrap().is_none());
+    drop(lease);
+    assert!(client.unload_if_idle().await);
+    assert!(!client.unload_if_idle().await);
+}

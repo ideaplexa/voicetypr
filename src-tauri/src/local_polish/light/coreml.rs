@@ -134,7 +134,9 @@ impl Engine {
             log::warn!("Local Light unload could not reach the Parakeet manager");
             return false;
         };
-        let unloaded = parakeet.unload_light().await;
+        let unloaded = parakeet
+            .unload_light(std::time::Duration::from_secs(2))
+            .await;
         if unloaded {
             self.0.tagger_used.store(false, Ordering::SeqCst);
             self.0.unload_needed.store(false, Ordering::SeqCst);
@@ -201,6 +203,27 @@ impl Engine {
         let result = task.await.unwrap_or(Err(Reason::Crash));
         drop(gave_up);
         result
+    }
+
+    pub(super) async fn unload_if_idle(&self) -> bool {
+        let tokenizer = self.0.slot().take().is_some();
+        if !self.0.tagger_used.load(Ordering::SeqCst) {
+            return tokenizer;
+        }
+        let Some(manager) = self
+            .0
+            .app
+            .get()
+            .and_then(|app| app.try_state::<ParakeetManager>())
+        else {
+            return tokenizer;
+        };
+        if !manager.unload_light(std::time::Duration::ZERO).await {
+            return tokenizer;
+        }
+        self.0.tagger_used.store(false, Ordering::SeqCst);
+        self.0.overdue.store(false, Ordering::SeqCst);
+        true
     }
 
     pub(super) async fn unload(&self) {

@@ -117,6 +117,13 @@ impl ParakeetClient {
         self.loading_model.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn has_idle_model(&self) -> bool {
+        self.inner.try_read().is_ok_and(|slot| {
+            slot.as_ref()
+                .is_some_and(|child| child.loaded_model.is_some())
+        })
+    }
+
     pub(super) fn clear_sidecar(slot: &mut Option<ParakeetSidecar>) {
         if let Some(sidecar) = slot.take() {
             sidecar.kill();

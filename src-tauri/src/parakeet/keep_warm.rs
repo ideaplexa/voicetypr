@@ -77,6 +77,9 @@ pub(crate) trait WarmTarget: Send + Sync {
     fn selected(&self) -> bool {
         true
     }
+    fn power(&self) -> crate::runtime_pressure::Power {
+        crate::runtime_pressure::Power::default()
+    }
     /// A recording or a transcription owns the engine.
     fn busy(&self) -> bool;
     /// One dummy inference through every compiled program of the loaded model.
@@ -298,6 +301,14 @@ impl KeepWarm {
             }
             if !target.selected() {
                 self.model_unloaded();
+                continue;
+            }
+            if !target.power().heartbeat_allowed() {
+                // Skipping is not model use: a hotkey can still warm immediately.
+                tokio::select! {
+                    () = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
+                    () = &mut changed => {}
+                }
                 continue;
             }
             if target.busy() {

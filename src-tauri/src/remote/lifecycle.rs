@@ -9,7 +9,6 @@ mod status;
 #[cfg(test)]
 mod tests;
 mod tls_stream;
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod whisper_cache;
 
 pub use handle::BindingResult;
@@ -27,5 +26,4 @@ pub(crate) use tls_stream::tls_incoming_with_timeouts;
 #[allow(unused_imports)]
 pub(crate) use tls_stream::PermittedTlsStream;
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) use whisper_cache::remote_whisper_cache_handle;

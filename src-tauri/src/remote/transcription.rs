@@ -134,7 +134,6 @@ fn license_cache_for(app_handle: Option<&AppHandle>) -> LicenseCacheHandle {
 }
 
 impl RealTranscriptionContext {
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub(crate) fn whisper_cache_handle(&self) -> Arc<StdMutex<TranscriberCache>> {
         Arc::clone(&self.cache)
     }
