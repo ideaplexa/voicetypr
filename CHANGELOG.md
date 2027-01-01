@@ -1,7 +1,11 @@
-## 2.1.1 (unreleased)
+## 2.2.0 (unreleased)
 
 * **Filler words are removed by default in English.** Voicetypr now takes out "um", "uh" and words you repeat by accident ("we we") when you dictate in English. This is on for new installs and for updates from Voicetypr 2.0 or an early 2.1 beta. If you already use Voicetypr 2.1, your **Remove filler words** setting stays as it is. To turn it off, switch off **Remove filler words** on the Transcription page. Other languages are unchanged.
 * **When Polish keeps your words, you still get the clean-up.** If Polish can't safely rewrite a dictation, or it fails, Voicetypr now pastes the same cleaned-up text you'd get with Polish off, instead of the transcript word for word.
+
+## 2.1.1
+
+* **Fixed Parakeet V3 downloads on Windows.** The download was failing with a "404 not found" error because the third-party copy Voicetypr used was removed. Parakeet V3 for Windows now downloads from Voicetypr's own Hugging Face page. If you already have Parakeet V3 installed, it keeps working.
 
 ## 2.1.0
 
