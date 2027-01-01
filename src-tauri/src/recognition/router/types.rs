@@ -4,8 +4,44 @@ use std::collections::BTreeSet;
 pub enum Machine {
     MacAppleSilicon,
     MacIntel,
-    WindowsX64 { gpu: Gpu, parakeet_cpu: bool },
+    WindowsX64 {
+        gpu: Gpu,
+        parakeet_cpu: bool,
+    },
+    /// Missing ggml's baseline AVX/AVX2/FMA/F16C. The Windows ORT
+    /// requirements are a strict superset, even when a GPU is available.
+    UnsupportedX86,
     Other,
+}
+
+impl Machine {
+    pub(crate) fn for_host(os: &str, arch: &str, gpu: Gpu) -> Self {
+        match (os, arch) {
+            ("macos", "aarch64") => Self::MacAppleSilicon,
+            (_, "x86" | "x86_64") if !crate::whisper::cpu_supported() => Self::UnsupportedX86,
+            ("macos", _) => Self::MacIntel,
+            ("windows", "x86_64") => Self::WindowsX64 {
+                gpu,
+                parakeet_cpu: crate::onnx_runtime::require_cpu().is_ok(),
+            },
+            _ => Self::Other,
+        }
+    }
+
+    pub(crate) fn allows_automatic_engine(self, engine: &str) -> bool {
+        match engine {
+            "whisper" => self != Self::UnsupportedX86,
+            "parakeet" => matches!(
+                self,
+                Self::MacAppleSilicon
+                    | Self::WindowsX64 {
+                        parakeet_cpu: true,
+                        ..
+                    }
+            ),
+            _ => true,
+        }
+    }
 }
 
 /// Whether Whisper runs on a graphics card: `Usable` only once the GPU sidecar
@@ -91,4 +127,7 @@ pub struct Route {
     pub ready: Option<Choice>,
     /// Everything else that speaks the language, in order.
     pub others: Vec<Choice>,
+    /// Keep the spoken-language intersection for deferred download offers.
+    #[serde(skip)]
+    pub(crate) tinyasr_download: Option<Choice>,
 }

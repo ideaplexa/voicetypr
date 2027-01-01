@@ -271,6 +271,10 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
                 |(_, _, label, ..)| label.clone(),
             ),
     };
+    // Keep an explicit selection's label, but never offer an incompatible
+    // ready alternative. Downloads use the same machine through route_now.
+    let machine = crate::recognition::current_machine(&app).await;
+    local.retain(|(engine, ..)| machine.allows_automatic_engine(engine));
     let local_compatible = compatible_local(&settings.speech_language, &local);
     if resolution.honoured() {
         return Ok(LanguageStatus {

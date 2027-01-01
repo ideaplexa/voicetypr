@@ -2,8 +2,9 @@ use std::collections::BTreeSet;
 
 use super::catalog::{speaks, todays_order};
 use super::measurements::{
-    APPLE_SILICON_BAKE_OFF, APPLE_SILICON_MEASURED, FLEURS, FLEURS_100_ULTRA, FLEURS_ULTRA,
-    LONG_TAKES, LONG_TAKE_LOSS, NANO_8BIT, TURBO, ULTRA, V2, V3, WHISPER,
+    APPLE_SILICON_BAKE_OFF, APPLE_SILICON_MEASURED, COHERE_2B, COHERE_HELD_OUT, FLEURS,
+    FLEURS_100_ULTRA, FLEURS_ULTRA, LONG_TAKES, LONG_TAKE_LOSS, NANO_8BIT, TURBO, ULTRA, V2, V3,
+    WHISPER,
 };
 use super::routing::{language_download_choice, route, LanguageDownload};
 use super::test_support::{best, route_for, route_spoken, WINDOWS_CPU};
@@ -130,7 +131,7 @@ fn ultra_leads_english_for_one_or_many_languages_and_v2_stays_a_fallback() {
         )
     );
     let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
-    assert_eq!(others[..4], [V2, NANO_8BIT, TURBO, V3]);
+    assert_eq!(others[..5], [V2, COHERE_2B, NANO_8BIT, TURBO, V3]);
     let multilingual = route_spoken(mac, "en", &["en", "de"], &[], &[]);
     assert_eq!(multilingual.best.unwrap().model, ULTRA);
     // A downloaded legacy model still runs now until the user switches.
@@ -141,89 +142,67 @@ fn ultra_leads_english_for_one_or_many_languages_and_v2_stays_a_fallback() {
 }
 
 #[test]
-fn ultra_keeps_dutch_and_polish_long_takes_ahead_of_turbo() {
+fn dutch_keeps_its_measured_order_and_long_take_guard() {
+    let r = route_for(Machine::MacAppleSilicon, "nl", &[V3, TURBO], &[]);
+    let best = r.best.unwrap();
+    assert_eq!(
+        (best.model, best.reason, best.evidence),
+        (
+            ULTRA,
+            Reason::KeepsLongDictations,
+            Evidence::Measured(LONG_TAKES)
+        )
+    );
+    assert_eq!(r.ready.unwrap().model, V3);
+    let turbo = r.others[0];
+    assert_eq!(
+        (turbo.model, turbo.reason, turbo.evidence),
+        (
+            TURBO,
+            Reason::MoreAccurateOnShortTakes,
+            Evidence::Measured(FLEURS)
+        )
+    );
+    assert_eq!(r.others[1].model, V3);
+}
+
+#[test]
+fn cohere_8bit_models_precede_turbo_only_on_measured_apple_silicon_rows() {
     let mac = Machine::MacAppleSilicon;
-    for language in ["nl", "pl"] {
-        let r = route_for(mac, language, &[], &[]);
-        let b = r.best.unwrap();
+    for language in ["ar", "de", "en", "es", "ja", "ko", "pl", "vi"] {
+        let r = route_for(mac, language, &[TURBO, NANO_8BIT, COHERE_2B], &[]);
+        let order: Vec<_> = r
+            .best
+            .iter()
+            .chain(&r.others)
+            .map(|c| c.model)
+            .filter(|model| [COHERE_2B, NANO_8BIT, TURBO].contains(model))
+            .collect();
+        assert_eq!(order, [COHERE_2B, NANO_8BIT, TURBO], "{language}");
+        assert_eq!(r.ready.unwrap().model, COHERE_2B);
+        let nano = route_for(mac, language, &[TURBO, NANO_8BIT], &[]);
+        assert_eq!(nano.ready.unwrap().model, NANO_8BIT);
+    }
+    for language in ["ar", "ja", "ko", "pl", "vi"] {
         assert_eq!(
-            (b.model, b.reason, b.evidence),
+            best(mac, language),
             (
-                ULTRA,
-                Reason::KeepsLongDictations,
-                Evidence::Measured(LONG_TAKES)
-            ),
-            "{language}"
-        );
-        let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
-        assert_eq!(others[..2], [TURBO, V3], "{language}");
-        let r = route_spoken(mac, language, &[language], &[V3], &[]);
-        assert_eq!(r.best.unwrap().model, ULTRA, "{language}");
-        let ready = r.ready.unwrap();
-        assert_eq!(
-            (ready.model, ready.reason),
-            (V3, Reason::AlreadyDownloaded),
-            "{language}"
+                COHERE_2B,
+                Reason::MostAccurate,
+                Evidence::Measured(COHERE_HELD_OUT)
+            )
         );
     }
-}
-
-#[test]
-fn the_english_only_bake_off_is_never_cited_for_an_unmeasured_language() {
-    for language in ["ja", "zh", "ko", "ar", "vi"] {
-        assert_eq!(
-            best(Machine::MacAppleSilicon, language),
-            (NANO_8BIT, Reason::TodaysChoice, Evidence::Unproven),
-            "{language}"
-        );
-    }
-}
-
-#[test]
-fn a_downloaded_legacy_model_keeps_running_now_until_the_user_switches() {
-    let mac = Machine::MacAppleSilicon;
-    let r = route_for(mac, "en", &[V2], &[]);
-    assert_eq!(r.best.unwrap().model, ULTRA);
-    let ready = r.ready.unwrap();
-    assert_eq!((ready.model, ready.reason), (V2, Reason::AlreadyDownloaded));
-    let r = route_for(mac, "ja", &["cohere-transcribe-2-nano-full"], &[]);
-    assert_eq!(r.best.unwrap().model, NANO_8BIT);
-    let ready = r.ready.unwrap();
     assert_eq!(
-        (ready.model, ready.reason),
-        ("cohere-transcribe-2-nano-full", Reason::AlreadyDownloaded)
+        best(mac, "zh"),
+        (NANO_8BIT, Reason::TodaysChoice, Evidence::Unproven)
     );
-    let r = route_for(mac, "ja", &["cohere-transcribe-2-8bit"], &[]);
-    assert_eq!(r.best.unwrap().model, NANO_8BIT);
-    let ready = r.ready.unwrap();
-    assert_eq!(
-        (ready.model, ready.reason),
-        ("cohere-transcribe-2-8bit", Reason::AlreadyDownloaded)
-    );
-    let r = route_for(mac, "ja", &[NANO_8BIT, "cohere-transcribe-2-8bit"], &[]);
-    assert_eq!(r.best.unwrap().model, NANO_8BIT);
-    assert_eq!(r.ready.unwrap().model, NANO_8BIT);
+    let legacy = route_for(mac, "ja", &["cohere-transcribe-2-nano-full"], &[]);
+    assert_eq!(legacy.ready.unwrap().model, "cohere-transcribe-2-nano-full");
 }
 
 #[test]
 fn an_engine_that_loses_long_takes_is_never_chosen_over_one_that_does_not() {
-    for language in ["nl", "pl"] {
-        let r = route_for(Machine::MacAppleSilicon, language, &[], &[]);
-        let b = r.best.unwrap();
-        assert_eq!(
-            (b.model, b.reason, b.evidence),
-            (
-                ULTRA,
-                Reason::KeepsLongDictations,
-                Evidence::Measured(LONG_TAKES)
-            )
-        );
-        let turbo = r.others.iter().find(|c| c.model == TURBO).unwrap();
-        assert_eq!(
-            (turbo.reason, turbo.evidence),
-            (Reason::MoreAccurateOnShortTakes, Evidence::Measured(FLEURS))
-        );
-    }
     let machines = [
         Machine::MacAppleSilicon,
         Machine::MacIntel,
@@ -420,5 +399,58 @@ fn the_whisper_ranking_fields_match_the_catalog() {
             (*recommended, *speed, *accuracy, *size),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn x86_host_isa_applies_before_ranking_even_with_a_proven_gpu() {
+    for gpu in [Gpu::None, Gpu::Usable] {
+        crate::whisper::with_unsupported_cpu_for_test(|| {
+            for os in ["windows", "macos"] {
+                let machine = Machine::for_host(os, "x86_64", gpu);
+                assert!(!machine.allows_automatic_engine("whisper"));
+                assert!(!machine.allows_automatic_engine("parakeet"));
+                let r = route_for(machine, "en", &[TURBO, V3, "base.en"], &["soniox"]);
+                assert_eq!((r.best, r.ready), (None, None));
+                assert_eq!(r.others.len(), 1);
+                assert_eq!(r.others[0].engine, "soniox");
+                assert!(matches!(language_download_choice(&r, "en"),
+                    LanguageDownload::Model(choice) if choice.engine == "tinyasr"));
+            }
+        });
+        crate::onnx_runtime::without_cpu(|| {
+            let machine = Machine::for_host("windows", "x86_64", gpu);
+            assert!(!machine.allows_automatic_engine("parakeet"));
+            let r = route_for(machine, "en", &[V3, ULTRA, TURBO, "base.en"], &[]);
+            assert!(r
+                .best
+                .iter()
+                .chain(&r.ready)
+                .chain(&r.others)
+                .all(|c| c.engine != "parakeet"));
+            if crate::whisper::cpu_supported() {
+                assert_eq!(r.ready.unwrap().engine, "whisper");
+                assert_eq!(r.best.unwrap().engine, "whisper");
+            }
+        });
+    }
+}
+
+#[test]
+fn an_explicit_whisper_id_survives_without_admitting_an_unsupported_fallback() {
+    for (machine, selected, expected) in [
+        (Machine::UnsupportedX86, "", vec![]),
+        (Machine::UnsupportedX86, TURBO, vec![TURBO]),
+        (Machine::UnsupportedX86, "missing", vec![]),
+        (WINDOWS_CPU, "", vec![TURBO]),
+        (
+            WINDOWS_CPU,
+            MULTILINGUAL_SMALL,
+            vec![TURBO, MULTILINGUAL_SMALL],
+        ),
+    ] {
+        let mut candidates = vec![TURBO.to_owned(), MULTILINGUAL_SMALL.to_owned()];
+        super::retain_whisper_candidates(machine, &mut candidates, selected, "bn");
+        assert_eq!(candidates, expected);
     }
 }

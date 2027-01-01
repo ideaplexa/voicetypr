@@ -24,4 +24,4 @@ pub use routing::route;
 pub(crate) use routing::{language_download_choice, recommendation, LanguageDownload};
 pub use types::{Choice, Evidence, Facts, Gpu, Machine, Reason, Route};
 
-pub(super) use catalog::small_may_be_auto_selected;
+pub(super) use catalog::retain_whisper_candidates;

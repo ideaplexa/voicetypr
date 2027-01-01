@@ -225,7 +225,7 @@ pub async fn recognition_availability_snapshot(
 ) -> RecognitionAvailabilitySnapshot {
     let whisper_available =
         if let Some(manager) = app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>() {
-            manager.read().await.has_downloaded_models()
+            whisper::cpu_supported() && manager.read().await.has_downloaded_models()
         } else {
             false
         };
@@ -456,19 +456,12 @@ async fn gpu_proven(app: &tauri::AppHandle) -> bool {
 
 pub(crate) async fn current_machine(app: &tauri::AppHandle) -> super::router::Machine {
     use super::router::{Gpu, Machine};
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Machine::MacAppleSilicon,
-        ("macos", _) => Machine::MacIntel,
-        ("windows", "x86_64") => Machine::WindowsX64 {
-            gpu: if gpu_proven(app).await {
-                Gpu::Usable
-            } else {
-                Gpu::None
-            },
-            parakeet_cpu: crate::onnx_runtime::require_cpu().is_ok(),
-        },
-        _ => Machine::Other,
-    }
+    let gpu = if gpu_proven(app).await {
+        Gpu::Usable
+    } else {
+        Gpu::None
+    };
+    Machine::for_host(std::env::consts::OS, std::env::consts::ARCH, gpu)
 }
 
 pub(crate) async fn filter_whisper_dictation_candidates(
@@ -478,11 +471,11 @@ pub(crate) async fn filter_whisper_dictation_candidates(
     language: &str,
 ) {
     let small = whisper::manager::MULTILINGUAL_SMALL;
-    if selected != small
-        && downloaded.iter().any(|name| name == small)
-        && !super::router::small_may_be_auto_selected(current_machine(app).await, language)
+    if !whisper::cpu_supported()
+        || (selected != small && downloaded.iter().any(|name| name == small))
     {
-        downloaded.retain(|name| name != small);
+        let machine = current_machine(app).await;
+        super::router::retain_whisper_candidates(machine, downloaded, selected, language);
     }
 }
 
@@ -536,7 +529,7 @@ pub(crate) async fn route_now(
     spoken: &[String],
 ) -> super::router::Route {
     let downloaded = downloaded_local_models(app, true, true).await;
-    route_with(app, language, spoken, &downloaded).await
+    route_with(current_machine(app).await, language, spoken, &downloaded)
 }
 
 pub(crate) async fn recommend_for_settings(
@@ -556,15 +549,15 @@ pub(crate) async fn recommend_for_settings(
     })
 }
 
-async fn route_with(
-    app: &tauri::AppHandle,
+fn route_with(
+    machine: super::router::Machine,
     language: &str,
     spoken: &[String],
     downloaded: &std::collections::BTreeSet<String>,
 ) -> super::router::Route {
     let spoken: Vec<&str> = spoken.iter().map(String::as_str).collect();
     super::router::route(&super::router::Facts {
-        machine: current_machine(app).await,
+        machine,
         language,
         spoken: &spoken,
         downloaded,
@@ -604,23 +597,26 @@ pub async fn auto_select_model_if_needed(
         settings.spoken_languages.clone(),
         &settings.speech_language,
     );
-    let route = route_with(app, &settings.speech_language, &spoken, &downloaded).await;
+    let machine = current_machine(app).await;
+    let route = route_with(machine, &settings.speech_language, &spoken, &downloaded);
     let route_ready = route.ready.map(|choice| (choice.engine, choice.model));
-    let downloaded_parakeet = if availability.parakeet_available {
-        app.try_state::<parakeet::ParakeetManager>()
-            .map(|manager| ranked_parakeet_models(manager.list_models()))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let downloaded_whisper = if availability.whisper_available {
-        match app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>() {
-            Some(whisper_state) => ranked_whisper_models(app, &whisper_state, &route).await,
-            None => Vec::new(),
-        }
-    } else {
-        Vec::new()
-    };
+    let downloaded_parakeet =
+        if availability.parakeet_available && machine.allows_automatic_engine("parakeet") {
+            app.try_state::<parakeet::ParakeetManager>()
+                .map(|manager| ranked_parakeet_models(manager.list_models()))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+    let downloaded_whisper =
+        if availability.whisper_available && machine.allows_automatic_engine("whisper") {
+            match app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>() {
+                Some(whisper_state) => ranked_whisper_models(app, &whisper_state, &route).await,
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
     let installed_tinyasr_packs = if availability.tinyasr_available {
         crate::tinyasr::manager::root(app)
             .map(|dir| crate::tinyasr::manager::installed(&dir))

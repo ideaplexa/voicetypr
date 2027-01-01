@@ -11,6 +11,7 @@ fn route(ready: Option<(&'static str, &'static str)>) -> Route {
             evidence: Evidence::Unproven,
         }),
         others: Vec::new(),
+        tinyasr_download: None,
     }
 }
 
@@ -106,6 +107,7 @@ fn t10_holds_an_unsupported_language_without_a_settings_write() {
         best: Some(target),
         ready: None,
         others: vec![],
+        tinyasr_download: None,
     };
     let decision = decide_language(&settings, "ja", true, false, true, &route);
     match decision {

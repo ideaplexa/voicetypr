@@ -24,6 +24,13 @@ pub(super) const APPLE_SILICON_BAKE_OFF: &str =
 pub(super) const ULTRA: &str = "parakeet-ultra";
 pub(super) const V3: &str = "parakeet-tdt-0.6b-v3";
 pub(super) const V2: &str = "parakeet-tdt-0.6b-v2";
+pub(super) const COHERE_2B: &str = "cohere-transcribe-2-8bit";
+/// M4 Pro, known language, verbatim. 120 held-out FLEURS clips, 15 per
+/// language. The three-way comparison covers 105 (excludes English):
+/// 2B 8-bit 4.11%, Nano 8-bit 5.31%, Turbo beam 6.62% (Japanese uses CER).
+/// English 2B vs Nano: 3.77% vs 5.35%. Keep the English bake-off leader.
+pub(super) const COHERE_HELD_OUT: &str =
+    "Apple Silicon held-out FLEURS, 120 clips (105 paired with Whisper Turbo)";
 pub(super) const NANO_8BIT: &str = "cohere-transcribe-2-nano-8bit";
 pub(super) const TURBO: &str = "large-v3-turbo";
 pub(super) const LARGE_V3: &str = "large-v3";
@@ -85,7 +92,7 @@ pub(super) const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
     // FLEURS and VoxPopuli (en FLEURS 4.95 / 5.60, VoxPopuli 6.05 / 6.70).
     (
         "en",
-        &[ULTRA, V2, NANO_8BIT, TURBO, V3],
+        &[ULTRA, V2, COHERE_2B, NANO_8BIT, TURBO, V3],
         Reason::AsAccurateAndFaster,
         APPLE_SILICON_BAKE_OFF,
     ),
@@ -93,7 +100,7 @@ pub(super) const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
     // (Ultra lower in 16% of resamples, not Turbo lower in 95%); beats V3 (99.7%).
     (
         "es",
-        &[ULTRA, TURBO, V3],
+        &[ULTRA, COHERE_2B, NANO_8BIT, TURBO, V3],
         Reason::AsAccurateAndFaster,
         FLEURS_ULTRA,
     ),
@@ -103,13 +110,42 @@ pub(super) const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
     ("nl", &[TURBO, ULTRA, V3], Reason::MostAccurate, FLEURS),
     // pl, Ultra / V3: FLEURS 6.25 / 7.20 (CI -1.27 to -0.63), VoxPopuli 6.54 / 7.64
     // (-1.37 to -0.85).
-    ("pl", &[TURBO, ULTRA, V3], Reason::MostAccurate, FLEURS),
+    (
+        "pl",
+        &[COHERE_2B, NANO_8BIT, TURBO, ULTRA, V3],
+        Reason::MostAccurate,
+        COHERE_HELD_OUT,
+    ),
     // 4.8 / 5.2 / 7.1. Ultra ties Turbo and beats V3 (99.6%).
     (
         "de",
-        &[ULTRA, V3, TURBO],
+        &[ULTRA, COHERE_2B, NANO_8BIT, V3, TURBO],
         Reason::AsAccurateAndFaster,
         FLEURS_ULTRA,
+    ),
+    (
+        "ar",
+        &[COHERE_2B, NANO_8BIT, TURBO],
+        Reason::MostAccurate,
+        COHERE_HELD_OUT,
+    ),
+    (
+        "ja",
+        &[COHERE_2B, NANO_8BIT, TURBO],
+        Reason::MostAccurate,
+        COHERE_HELD_OUT,
+    ),
+    (
+        "ko",
+        &[COHERE_2B, NANO_8BIT, TURBO],
+        Reason::MostAccurate,
+        COHERE_HELD_OUT,
+    ),
+    (
+        "vi",
+        &[COHERE_2B, NANO_8BIT, TURBO],
+        Reason::MostAccurate,
+        COHERE_HELD_OUT,
     ),
     // 4.2 / 4.7 / 5.2. Beats V3 (99.8%); Ultra lower than Turbo in 85%.
     (
