@@ -132,7 +132,7 @@ describe("local delivery labels", () => {
     runtime: null,
     downloaded: true,
     supported_languages: null,
-    size: 1_624_555_275,
+    size: 874_188_075,
   };
   const macParakeet: ModelInfo = {
     ...v3,
@@ -151,6 +151,11 @@ describe("local delivery labels", () => {
 
   it("labels Whisper rows as live", () => {
     list(whisper);
+    expect(screen.getByText("99 languages · 834 MB · Live")).toBeInTheDocument();
+  });
+
+  it("shows an installed f16 Turbo at the size it takes on disk", () => {
+    list({ ...whisper, size: 1_624_555_275 });
     expect(screen.getByText("99 languages · 1.5 GB · Live")).toBeInTheDocument();
   });
 

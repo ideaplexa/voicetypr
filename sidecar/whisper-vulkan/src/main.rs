@@ -1,4 +1,6 @@
 mod decode;
+mod gaps;
+mod recover;
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -356,6 +358,7 @@ fn handle_request(
                     translate,
                     initial_prompt.as_deref(),
                     cancelled.clone(),
+                    started,
                 ) {
                     Ok(output) => Response::Transcription {
                         id,
@@ -836,6 +839,7 @@ fn transcribe_with_context(
     translate: bool,
     initial_prompt: Option<&str>,
     cancelled: Cancelled,
+    started: Instant,
 ) -> Result<TranscriptionOutput, String> {
     let audio = load_audio_16khz_mono(audio_path)?;
     let audio_duration_ms = ((audio.len() as f32 / 16_000.0) * 1_000.0) as u64;
@@ -885,26 +889,36 @@ fn transcribe_with_context(
             .create_state()
             .map_err(|err| format!("failed to create Whisper state: {err}"))?,
     };
+    let gap_params = params.clone();
+    let main_cancelled = cancelled.clone();
     // If inference fails or is cancelled, `state` is dropped rather than put
     // back so an aborted/corrupted state is never reused on the next request.
-    full_with_cancel(&mut state, params, &audio, move || cancelled.get())
+    full_with_cancel(&mut state, params, &audio, move || main_cancelled.get())
         .map_err(|err| format!("Whisper inference failed: {err}"))?;
 
     let transcript_language = resolve_transcript_language(language, translate, &state, threads);
 
+    let (decoded, state) = recover::fill_speech_gaps(
+        &cached.context,
+        state,
+        &gap_params,
+        &audio,
+        &cancelled,
+        started + decode::recovery_time_limit(audio.len()),
+    )?;
+    cached.state = state;
+
     let mut text = String::new();
-    let mut segments = Vec::new();
-    for segment in state.as_iter() {
-        let segment_text = segment.to_string();
-        text.push_str(&segment_text);
+    let mut segments = Vec::with_capacity(decoded.len());
+    for segment in decoded {
+        text.push_str(&segment.text);
         text.push(' ');
         segments.push(Segment {
-            start: segment_timestamp_seconds(segment.start_timestamp()),
-            end: segment_timestamp_seconds(segment.end_timestamp()),
-            text: segment_text,
+            start: segment_timestamp_seconds(segment.start_cs),
+            end: segment_timestamp_seconds(segment.end_cs),
+            text: segment.text,
         });
     }
-    cached.state = Some(state);
 
     Ok(TranscriptionOutput {
         text: transcript_text::normalize_transcript_spacing_for_language(

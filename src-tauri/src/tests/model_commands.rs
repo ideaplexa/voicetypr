@@ -356,9 +356,9 @@ mod tests {
             ),
             (
                 "large-v3-turbo",
-                "ggml-large-v3-turbo.bin",
-                1_624_555_275,
-                "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+                "ggml-large-v3-turbo-q8_0.bin",
+                874_188_075,
+                "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
             ),
         ];
 

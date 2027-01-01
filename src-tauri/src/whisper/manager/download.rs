@@ -77,11 +77,6 @@ impl WhisperManager {
             }
         }
 
-        log::info!(
-            "[download_model] File name will be: {}.bin",
-            model_info.name
-        );
-
         // Download the model
         let client = reqwest::Client::new();
         let response = tokio::time::timeout(DOWNLOAD_STALL, client.get(&model_info.url).send())
@@ -195,6 +190,8 @@ impl WhisperManager {
                 .persist_noclobber(output_path)
                 .map_err(|e| format!("Cannot install Whisper model: {}", e.error))?;
         }
+
+        super::turbo::remove_unusable_legacy(model_info, models_dir);
 
         // Also sync the parent directory to ensure directory entry is visible
         if let Some(parent) = output_path.parent() {
