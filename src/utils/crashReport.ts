@@ -42,6 +42,7 @@ export async function getSystemSpecs(): Promise<SystemSpecsResult> {
 }
 
 export interface CrashReportData {
+  email?: string;
   errorMessage: string;
   errorStack?: string;
   componentStack?: string;
@@ -384,6 +385,7 @@ export type BugReportPayload =
     }
   | {
       kind: "crash";
+      email?: string;
       message?: string;
       crash: {
         errorMessage: string;
@@ -413,6 +415,7 @@ export function buildManualReportPayload(data: ManualReportData): BugReportPaylo
 export function buildCrashReportPayload(data: CrashReportData): BugReportPayload {
   return {
     kind: "crash",
+    ...(data.email ? { email: data.email } : {}),
     crash: {
       errorMessage: data.errorMessage,
       errorStack: data.errorStack,

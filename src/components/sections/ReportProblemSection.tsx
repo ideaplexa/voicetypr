@@ -26,9 +26,9 @@ import { useSettings } from "@/contexts/SettingsContext";
 import { useModelManagementContext } from "@/contexts/ModelManagementContext";
 import { getModelDisplayName } from "@/lib/model-display";
 import { createLogger } from "@/lib/logger";
+import { REPORT_EMAIL_MAX_LENGTH, reportEmailError } from "@/lib/reportEmail";
 
 const log = createLogger("report-problem");
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function ReportProblemSection({
   onNavigateSettingsPane,
   onOpenCapabilities,
@@ -93,17 +93,9 @@ export function ReportProblemSection({
   const handleSubmitReport = async () => {
     const trimmedEmail = email.trim();
     const trimmedMessage = message.trim();
-    let isValid = true;
-
-    if (!trimmedEmail) {
-      setEmailError("Please enter your email address so we can reply.");
-      isValid = false;
-    } else if (!EMAIL_PATTERN.test(trimmedEmail)) {
-      setEmailError("Please enter a valid email address.");
-      isValid = false;
-    } else {
-      setEmailError("");
-    }
+    const invalidEmail = reportEmailError(trimmedEmail);
+    let isValid = !invalidEmail;
+    setEmailError(invalidEmail);
 
     if (!trimmedMessage) {
       setMessageError("Please describe the issue you are experiencing.");
@@ -219,7 +211,7 @@ export function ReportProblemSection({
           if (emailError) setEmailError("");
           if (submitError) resetSubmitFallback();
         }}
-        maxLength={254}
+        maxLength={REPORT_EMAIL_MAX_LENGTH}
         required
         disabled={isSubmitting}
         aria-invalid={Boolean(emailError)}
