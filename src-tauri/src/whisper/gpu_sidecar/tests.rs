@@ -473,6 +473,10 @@ fn transcribe_requests_use_duration_based_timeout() {
         .is_none());
 }
 
+// Exercise the sidecar's real cache and parameter logic without a Vulkan SDK.
+#[path = "../../../../sidecar/whisper-vulkan/src/decode.rs"]
+mod vulkan_decode;
+
 #[test]
 fn vulkan_decoder_leaves_audio_context_at_stock_default() {
     let source = include_str!("../../../../sidecar/whisper-vulkan/src/main.rs");
