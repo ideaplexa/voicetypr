@@ -1,5 +1,9 @@
+import type { LocalModelMaker } from "@/lib/localModelMaker";
+
 export interface ModelCredit {
   models: string;
+  /** Whose brand mark sits beside the row. */
+  brand: LocalModelMaker;
   maker: string;
   licence: string;
   licenceUrl: string;
@@ -11,6 +15,7 @@ const CC_BY_4 = "https://creativecommons.org/licenses/by/4.0/";
 export const MODEL_CREDITS: readonly ModelCredit[] = [
   {
     models: "Parakeet V3",
+    brand: "nvidia",
     maker: "NVIDIA",
     licence: "CC BY 4.0",
     licenceUrl: CC_BY_4,
@@ -18,6 +23,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Parakeet V2",
+    brand: "nvidia",
     maker: "NVIDIA",
     licence: "CC BY 4.0",
     licenceUrl: CC_BY_4,
@@ -25,6 +31,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Parakeet Ultra",
+    brand: "moondream",
     maker: "Moondream (M87 Labs), based on NVIDIA Parakeet V3",
     licence: "CC BY 4.0",
     licenceUrl: CC_BY_4,
@@ -32,6 +39,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Parakeet Unified (English)",
+    brand: "nvidia",
     maker: "NVIDIA",
     licence: "NVIDIA Open Model License",
     licenceUrl: "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/",
@@ -39,6 +47,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Nemotron 3.5",
+    brand: "nvidia",
     maker: "NVIDIA",
     licence: "OpenMDW 1.1",
     licenceUrl: "https://openmdw.ai/license/1-1/",
@@ -46,6 +55,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Cohere Transcribe 2",
+    brand: "cohere",
     maker: "Cohere",
     licence: "Apache 2.0",
     licenceUrl: "https://www.apache.org/licenses/LICENSE-2.0",
@@ -53,6 +63,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Cohere Transcribe 2 Nano",
+    brand: "cohere",
     maker: "Cohere",
     licence: "Apache 2.0",
     licenceUrl: "https://www.apache.org/licenses/LICENSE-2.0",
@@ -60,6 +71,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Training data for the Cohere Transcribe 2 Nano draft head",
+    brand: "cohere",
     maker: "LibriSpeech (CC BY 4.0), YODAS (CC BY 4.0) and LibriVox (public domain)",
     licence: "CC BY 4.0",
     licenceUrl: CC_BY_4,
@@ -67,6 +79,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Whisper",
+    brand: "openai",
     maker: "OpenAI, in whisper.cpp's format",
     licence: "MIT",
     licenceUrl: "https://github.com/openai/whisper/blob/main/LICENSE",
@@ -74,6 +87,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "Whisper Small (Multilingual for Windows)",
+    brand: "openai",
     maker: "OpenAI, in whisper.cpp's format",
     licence: "MIT",
     licenceUrl: "https://github.com/openai/whisper/blob/main/LICENSE",
@@ -81,6 +95,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   },
   {
     models: "TinyASR",
+    brand: "telegram",
     maker: "Telegram",
     licence: "Apache 2.0",
     licenceUrl: "https://www.apache.org/licenses/LICENSE-2.0",

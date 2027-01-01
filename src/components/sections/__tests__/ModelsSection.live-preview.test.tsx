@@ -201,7 +201,11 @@ describe("ModelsSection per-model options", () => {
     await expandAdvanced();
     await screen.findByTestId("model-options");
     const options = screen.getByTestId("model-options");
-    expect(screen.getByText(phase === "downloading" ? "Downloading 42%" : "Verifying")).toBeInTheDocument();
+    if (phase === "downloading") {
+      expect(screen.getByRole("progressbar", { name: "Downloading Pending model" })).toHaveAttribute("aria-valuenow", "42");
+    } else {
+      expect(screen.getByText("Verifying")).toBeInTheDocument();
+    }
     expect(within(options).queryByText(/Downloading|Verifying/)).not.toBeInTheDocument();
     expect(within(options).queryByTestId("language-selection")).not.toBeInTheDocument();
     expect(screen.getByTestId("language-selection")).toBeInTheDocument();

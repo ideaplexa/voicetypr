@@ -116,7 +116,8 @@ export function LocalModelsPanel({
           <LocalModelRow
             name={recommendedEntry[0]}
             model={recommendedEntry[1]}
-            detailPrefix={benefit ?? undefined}
+            why={benefit ?? undefined}
+            primary
             {...rowActions}
           />
         </ModelSection>

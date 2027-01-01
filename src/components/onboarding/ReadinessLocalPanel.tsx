@@ -1,3 +1,5 @@
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
+import { localModelMaker } from "@/lib/localModelMaker";
 import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { formatModelSize } from "@/lib/formatModelSize";
 import { moveWithArrows } from "@/components/onboarding/arrowKeys";
@@ -127,6 +129,7 @@ export function ReadinessLocalPanel({
             className="flex min-w-0 flex-1 items-start gap-3.5 text-left"
           >
             <span className="mt-0.5 flex shrink-0"><Radio on={on} /></span>
+            <ProviderBrandIcon providerId={localModelMaker(name, model.engine)} size={8} />
             <span className="flex min-w-0 flex-1 flex-col gap-1">
               <span className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-[16px] font-semibold text-foreground">{model.display_name}</span>

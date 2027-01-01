@@ -1,8 +1,9 @@
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { invoke } from "@tauri-apps/api/core";
 import { SettingsPage } from "@/components/settings/settings-ui";
-import { LanguageSelection } from "@/components/LanguageSelection";
-import { SpokenLanguagesSelection } from "@/components/SpokenLanguagesSelection";
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
+import { localModelMaker } from "@/lib/localModelMaker";
+import { TranscriptionHeader } from "./models/TranscriptionHeader";
 import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
 import { isCloudModel, isLocalModel } from "@/types";
@@ -375,6 +376,15 @@ export function ModelsSection({
         ? `${cloudCapabilityLabel(selectedModel.engine)} · Audio leaves this ${machineName()}`
         : `${(selectedModel?.speed_score ?? 0) >= 8 ? "Fast · " : ""}Works offline on this ${machineName()}`;
 
+  const activeTileId = remotes.activeRemoteServer
+    ? "server"
+    : selectedModel && currentModel && !remotes.sourceChoiceRequired
+      ? isCloudModel(selectedModel)
+        ? selectedModel.engine
+        : localModelMaker(currentModel, selectedModel.engine)
+      : null;
+  const activeTile = activeTileId ? <ProviderBrandIcon providerId={activeTileId} size={8} /> : null;
+
   const tabs: readonly { value: SourceFilter; label: string; inUse: boolean }[] = [
     { value: "local", label: isMacOS ? "This Mac" : "This PC", inUse: !remotes.sourceChoiceRequired && !sourceBlocked && trackedSource === "local" },
     { value: "cloud", label: "Cloud", inUse: !remotes.sourceChoiceRequired && !sourceBlocked && trackedSource === "cloud" },
@@ -393,56 +403,26 @@ export function ModelsSection({
     <>
       <SettingsPage>
         <ModelsSourcesHeader />
-        <div className="grid overflow-hidden rounded-[14px] border border-border bg-card sm:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-          <ActiveSourceCard
-            status={sourceStatus}
-            name={activeSourceName}
-            facts={activeFacts}
-            statusLine={statusLine}
-          />
-          <section
-            aria-label="Your languages"
-            className="flex min-w-0 flex-col justify-center gap-2 border-t border-border px-[18px] py-3.5 sm:border-t-0 sm:border-l"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[13px] font-medium leading-[normal] text-foreground">
-                  Dictating in
-                </p>
-                <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
-                  The language you're speaking now.
-                </p>
-              </div>
-              <LanguageSelection
-                className="h-auto w-auto min-w-[100px] rounded-[10px] bg-muted/40 px-2.5 py-2 text-[13px] leading-[normal]"
-                label="Dictating in"
-                value={held?.language ?? language.languageValue}
-                supportedLanguages={pickerLanguages}
-                priorityLanguages={language.spokenLanguages}
-                disabled={!language.settings}
-                onValueChange={(value) => void chooseLanguage(value)}
-              />
-            </div>
-            <div className="flex items-center justify-between gap-3 border-t border-border pt-2">
-              <div className="min-w-0">
-                <p className="text-[13px] font-medium leading-[normal] text-foreground">
-                  Other languages I speak
-                </p>
-                <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
-                  Voicetypr recommends the models that cover all of them.
-                </p>
-              </div>
-              <SpokenLanguagesSelection
-                value={language.spokenLanguages}
-                locked={language.languageValue}
-                disabled={!language.settings}
-                saving={spokenSaveInFlight}
-                onValueChange={(value) => void saveSpoken(value)}
-              />
-            </div>
-          </section>
-          <RealtimeWordsRow engine={language.currentEngine} modelName={language.currentModelName} />
-        </div>
+        <TranscriptionHeader
+          source={
+            <ActiveSourceCard
+              status={sourceStatus}
+              name={activeSourceName}
+              facts={activeFacts}
+              statusLine={statusLine}
+              tile={activeTile}
+            />
+          }
+          realtime={<RealtimeWordsRow engine={language.currentEngine} modelName={language.currentModelName} />}
+          language={held?.language ?? language.languageValue}
+          spokenLanguages={language.spokenLanguages}
+          lockedLanguage={language.languageValue}
+          supportedLanguages={pickerLanguages}
+          disabled={!language.settings}
+          saving={spokenSaveInFlight}
+          onLanguageChange={(value) => void chooseLanguage(value)}
+          onSpokenChange={(value) => void saveSpoken(value)}
+        />
         {notice ? <LanguageNoticeCard kind={notice.kind} notice={notice.value} /> : null}
         {problem ? (
           <Alert data-testid="model-select-problem">

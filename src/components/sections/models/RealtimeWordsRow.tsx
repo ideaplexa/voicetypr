@@ -14,7 +14,7 @@ export function RealtimeWordsRow({
   const realtime = useRealtimeWords(engine, modelName);
   if (!realtime.streams) return null;
   return (
-    <div className="flex items-center justify-between gap-4 border-t border-border px-[18px] py-3 sm:col-span-2">
+    <div data-realtime-cell className="flex items-center justify-between gap-4 bg-card px-[18px] py-3.5">
       <div className="min-w-0">
         <p className="text-[13px] font-medium leading-[normal] text-foreground">Realtime words</p>
         <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
