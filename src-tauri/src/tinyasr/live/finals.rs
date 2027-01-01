@@ -56,7 +56,7 @@ impl Finals {
 
     /// Opens `generation`'s handoff and forgets older takes that are over. One
     /// that is still queued keeps its own.
-    pub(super) fn register(
+    pub(crate) fn register(
         &self,
         generation: u64,
         requested: &str,
@@ -115,7 +115,7 @@ impl Finals {
     }
 
     #[cfg(test)]
-    pub(super) fn contains(&self, generation: u64) -> bool {
+    pub(crate) fn contains(&self, generation: u64) -> bool {
         self.entries().contains_key(&generation)
     }
 }

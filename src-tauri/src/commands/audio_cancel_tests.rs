@@ -178,3 +178,41 @@ async fn cancel_if_current_skips_stopping_transcribing_and_stop_guarded_takes() 
     assert!(!token.is_cancelled());
     assert_eq!(state.get_current_state(), RecordingState::Transcribing);
 }
+
+#[tokio::test]
+async fn silence_discard_clears_tinyasr_live_final_entry() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().app.windows.clear();
+    let app = tauri::test::mock_builder()
+        .manage(AppState::new())
+        .manage(RecorderState(std::sync::Mutex::new(AudioRecorder::new())))
+        .build(context)
+        .unwrap();
+    let handle = app.handle();
+    let state = handle.state::<AppState>();
+    let generation = state
+        .pending_start
+        .claim(&state, StartSource::Hotkey, StartPermit::capture(handle))
+        .unwrap()
+        .publish(handle)
+        .unwrap()
+        .unwrap()
+        .0;
+    state
+        .transition_recording_state(RecordingState::Recording)
+        .unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let _tx = crate::tinyasr::live::FINALS.register(generation, "en", stop.clone(), |_| false);
+    assert!(crate::tinyasr::live::FINALS.contains(generation));
+
+    assert!(TakeId::new(generation)
+        .cancel_if_current(handle.clone())
+        .await
+        .unwrap());
+    assert!(!crate::tinyasr::live::FINALS.contains(generation));
+    assert!(stop.load(Ordering::SeqCst));
+}

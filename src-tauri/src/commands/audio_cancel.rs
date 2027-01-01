@@ -129,6 +129,7 @@ async fn finish_cancel<R: RecordingRuntime>(
             }
         }
     }) else {
+        crate::tinyasr::live::FINALS.discard(cancel_generation);
         return Ok(false);
     };
     let (result, metrics) = match stop_action {
@@ -144,6 +145,7 @@ async fn finish_cancel<R: RecordingRuntime>(
         }
         Ok(CancelStopWait::None) => (Ok(()), None),
     };
+    crate::tinyasr::live::FINALS.discard(cancel_generation);
     let Some((result, metrics)) = state.pending_start.with_current(cancel_generation, || {
         if let Some(path) = state.current_recording_path.take(cancel_generation) {
             if result.is_ok() {
