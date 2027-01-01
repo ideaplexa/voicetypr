@@ -4597,7 +4597,8 @@ pub enum IntX86 {
     /// AVX-VNNI (Alder Lake, Zen 5 on): `vpdpbusd` on ymm.
     AvxVnni,
     /// AVX-512 VNNI + VL without AVX-VNNI (Ice, Tiger and Rocket Lake, Zen 4): the same `vpdpbusd` on ymm in its EVEX
-    /// form. Never touches zmm, so it is not behind the `avx512` feature.
+    /// form. Emits zero zmm instructions at `opt-level = 3` (enforced by both desktop and mobile release profiles), so
+    /// it is not behind the `avx512` feature.
     Avx512VnniVl,
     /// AVX-512 VNNI (Ice Lake, Zen 4 on): `vpdpbusd` on zmm.
     #[cfg(feature = "avx512")]

@@ -509,23 +509,48 @@ fn auto_prefix_waits_for_speech_and_is_bounded() {
     audio.resize(STREAM_AUTO_MAX * 2, 0.5);
     let want = (onset + STREAM_AUTO_SPEECH).next_multiple_of(STREAM_AUTO_STEP);
 
-    // The same stretch is heard however the host cuts its chunks.
+    // The same stretch is heard however the host cuts its chunks, and buffered
+    // memory never exceeds the decision point or `STREAM_AUTO_MAX`.
     for chunk in [160, 1_024, 16_000, 50_000, audio.len()] {
         let mut prefix = AutoPrefix::new();
         let mut fed = 0;
-        let heard = audio.chunks(chunk).find_map(|c| {
+        let mut resolved = None;
+        for c in audio.chunks(chunk) {
+            if let Some((heard, consumed)) = prefix.push(c, speech) {
+                resolved = Some((heard, fed + consumed));
+                break;
+            }
             fed += c.len();
-            prefix.push(c, speech)
-        });
-        assert_eq!(heard, Some(want), "chunk {chunk}");
-        assert!(fed < want + chunk, "chunk {chunk}: held back {fed} samples");
+            assert!(
+                prefix.len() <= STREAM_AUTO_MAX,
+                "chunk {chunk} exceeded max"
+            );
+        }
+        let (heard, total_consumed) = resolved.expect("should settle");
+        assert_eq!(heard, want, "chunk {chunk}");
+        assert_eq!(total_consumed, want, "chunk {chunk} consumed exact prefix");
+        assert_eq!(prefix.len(), want, "chunk {chunk} buffered exact prefix");
+        assert!(
+            prefix.len() <= STREAM_AUTO_MAX,
+            "chunk {chunk} exceeded cap"
+        );
     }
 
-    // Silence is not waited on forever.
+    // Silence is not waited on forever, and a single oversized silence chunk
+    // still caps the held prefix at `STREAM_AUTO_MAX` samples.
     let mut prefix = AutoPrefix::new();
     let silence = vec![0.0f32; 1_600];
     let pushes = (1..).find(|_| prefix.push(&silence, speech).is_some());
     assert_eq!(pushes, Some(STREAM_AUTO_MAX / silence.len()));
+
+    let mut huge_prefix = AutoPrefix::new();
+    let huge_silence = vec![0.0f32; STREAM_AUTO_MAX * 3];
+    let (heard, consumed) = huge_prefix
+        .push(&huge_silence, speech)
+        .expect("oversized silence must settle at STREAM_AUTO_MAX");
+    assert_eq!(heard, STREAM_AUTO_MAX);
+    assert_eq!(consumed, STREAM_AUTO_MAX);
+    assert_eq!(huge_prefix.len(), STREAM_AUTO_MAX);
 }
 
 /// `"auto"` streams on a real multi-language pack. Runs where the `fr-de` pack is

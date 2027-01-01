@@ -68,9 +68,11 @@ pub struct VoicetyprAsrHandle {
 /// and drops `session` strictly before `engine` in `Drop`, so closing the parent
 /// `VoicetyprAsrHandle` before closing this stream is memory-safe.
 pub struct VoicetyprAsrStreamHandle {
-    /// `None` only while `auto` is still listening for the language.
+    /// `None` only while `auto` is still listening for the language (or after
+    /// terminal language-settlement failure).
     session: ManuallyDrop<Option<Session<'static>>>,
     auto: Option<AutoPrefix>,
+    failed: Option<&'static str>,
     setup: StreamSetup,
     committed: Vec<Word>,
     finished: bool,
@@ -110,21 +112,42 @@ impl AutoPrefix {
         }
     }
 
-    /// Adds audio. Returns how much of the start to choose the language from, once
-    /// that is enough (`speech` counts the speech samples of a stretch of audio).
-    /// The answer does not depend on how the audio was cut into chunks.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    /// Adds up to the samples needed to reach a language decision, never
+    /// buffering more than `STREAM_AUTO_MAX` samples regardless of chunk size.
+    /// Returns `(heard, consumed)` once ready, so the caller replays the
+    /// buffered prefix and forwards `&chunk[consumed..]` directly to the session.
     pub(crate) fn push(
         &mut self,
         chunk: &[f32],
         speech: impl Fn(&[f32]) -> usize,
-    ) -> Option<usize> {
-        self.samples.extend_from_slice(chunk);
-        while self.next_check <= self.samples.len() {
-            let n = self.next_check;
-            if n >= STREAM_AUTO_MAX || speech(&self.samples[..n]) >= STREAM_AUTO_SPEECH {
-                return Some(n);
+    ) -> Option<(usize, usize)> {
+        let mut consumed = 0;
+        while consumed < chunk.len() {
+            let remaining = STREAM_AUTO_MAX.saturating_sub(self.samples.len());
+            if remaining == 0 {
+                return Some((STREAM_AUTO_MAX, consumed));
             }
-            self.next_check += STREAM_AUTO_STEP;
+            let step_target = self.next_check.min(STREAM_AUTO_MAX);
+            let need = step_target
+                .saturating_sub(self.samples.len())
+                .max(1)
+                .min(remaining);
+            let take = (chunk.len() - consumed).min(need);
+            self.samples
+                .extend_from_slice(&chunk[consumed..consumed + take]);
+            consumed += take;
+            while self.next_check <= self.samples.len() {
+                let n = self.next_check;
+                if n >= STREAM_AUTO_MAX || speech(&self.samples[..n]) >= STREAM_AUTO_SPEECH {
+                    return Some((n, consumed));
+                }
+                self.next_check += STREAM_AUTO_STEP;
+            }
         }
         None
     }
@@ -153,20 +176,41 @@ impl VoicetyprAsrStreamHandle {
 
     /// Chooses the language from the first `heard` held-back samples, as batch
     /// transcription does, and replays everything held back into the new session.
+    /// Failure is terminal: the held prefix is released and subsequent feeds fail
+    /// with the same error rather than silently dropping audio.
     fn settle_language(&mut self, heard: usize) -> Result<Vec<Event>, &'static str> {
+        if let Some(err) = self.failed {
+            return Err(err);
+        }
         let Some(auto) = self.auto.take() else {
             return Ok(Vec::new());
         };
-        let (language, _, _) = resolve_auto_language(
+        let resolved = resolve_auto_language(
             &model_languages(&self.engine),
             self.engine.lid.as_ref(),
             &auto.samples[..heard.min(auto.samples.len())],
             self.setup.lid_candidates.as_deref(),
-        )?;
-        Ok(self.open_session(&language)?.push(&auto.samples))
+        );
+        let (language, _, _) = match resolved {
+            Ok(found) => found,
+            Err(err) => {
+                self.failed = Some(err);
+                return Err(err);
+            }
+        };
+        match self.open_session(&language) {
+            Ok(session) => Ok(session.push(&auto.samples)),
+            Err(err) => {
+                self.failed = Some(err);
+                Err(err)
+            }
+        }
     }
 
     fn push(&mut self, chunk: &[f32]) -> Result<Vec<Event>, &'static str> {
+        if let Some(err) = self.failed {
+            return Err(err);
+        }
         if let Some(auto) = self.auto.as_mut() {
             let lid = self.engine.lid.as_ref();
             let speech = |audio: &[f32]| match lid.and_then(|l| l.speech_ranges(audio)) {
@@ -174,7 +218,15 @@ impl VoicetyprAsrStreamHandle {
                 None => audio.len(),
             };
             return match auto.push(chunk, speech) {
-                Some(heard) => self.settle_language(heard),
+                Some((heard, consumed)) => {
+                    let mut events = self.settle_language(heard)?;
+                    if consumed < chunk.len() {
+                        if let Some(session) = self.session.as_mut() {
+                            events.extend(session.push(&chunk[consumed..]));
+                        }
+                    }
+                    Ok(events)
+                }
                 None => Ok(Vec::new()),
             };
         }
@@ -185,6 +237,9 @@ impl VoicetyprAsrStreamHandle {
     }
 
     fn finish(&mut self) -> Result<Vec<Event>, &'static str> {
+        if let Some(err) = self.failed {
+            return Err(err);
+        }
         let mut events = self.settle_language(usize::MAX)?;
         if let Some(session) = self.session.as_mut() {
             events.extend(session.finish());
@@ -966,6 +1021,7 @@ pub unsafe extern "C" fn voicetypr_asr_stream_start(
         let mut stream = Box::new(VoicetyprAsrStreamHandle {
             session: ManuallyDrop::new(None),
             auto: None,
+            failed: None,
             setup: StreamSetup {
                 beam,
                 low_cpu,

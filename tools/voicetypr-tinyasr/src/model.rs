@@ -2257,7 +2257,7 @@ impl Model {
         buckets[0] = self.start_beam(lang);
         for i in 0..t {
             let mut cur = core::mem::take(&mut buckets[i]);
-            for _round in 0..=TDT_MAX_SYM {
+            for _round in 0..TDT_MAX_SYM {
                 if cur.is_empty() {
                     break;
                 }
