@@ -42,6 +42,9 @@ vi.mock("@/hooks/useEnterprisePolicy", () => ({
 
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn().mockResolvedValue("2.1.0-beta.2") }));
 
+const openLink = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-shell", () => ({ open: openLink }));
+
 let writeTextMock: MockInstance<(data: string) => Promise<void>>;
 
 const reportData = {
@@ -233,6 +236,19 @@ describe("ReportProblemSection", () => {
     await waitFor(() =>
       expect(writeTextMock).toHaveBeenCalledWith("REPORT BODY with The app broke"),
     );
+  });
+
+  it("keeps a prefilled report and offers email when Voicetypr can't be reached", async () => {
+    const user = userEvent.setup();
+    vi.mocked(submitManualReport).mockResolvedValueOnce({ success: false, message: "Could not connect." });
+    render(<ReportProblemSection formOnly initialMessage="Setup step 8 of 8" />);
+    expect(screen.queryByRole("button", { name: "Email support" })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Email address"), "user@example.com");
+    await user.click(screen.getByRole("button", { name: /send report/i }));
+    await user.click(await screen.findByRole("button", { name: "Email support" }));
+    expect(openLink).toHaveBeenCalledWith("mailto:support@voicetypr.com");
+    expect(screen.getByLabelText("What were you doing, and what went wrong?")).toHaveValue("Setup step 8 of 8");
+    expect(screen.getByRole("button", { name: /^copy report$/i })).toBeEnabled();
   });
 
   it("ignores a stale clipboard completion after retrying submission", async () => {

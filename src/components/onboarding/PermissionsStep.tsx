@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { MicrophoneCheck } from "@/components/onboarding/MicrophoneCheck";
 import type { PermissionState } from "@/components/onboarding/onboardingTypes";
 import type { MicrophoneTestStatus } from "@/components/onboarding/useMicrophoneTest";
@@ -62,6 +63,7 @@ export function PermissionsStep({
               ? `The microphone is off for Voicetypr. Switch it on in ${isMacOS ? "System Settings" : "Settings"}.`
               : "So Voicetypr can hear you."}
           </p>
+          {micOff ? <GetHelpButton problem="microphone-permission" /> : null}
         </Row>
         {permissions.microphone.status === "granted" ? (
           <div className="px-5 pb-3">

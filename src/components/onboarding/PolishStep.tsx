@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { FrameHeading, PrimaryButton, QuietButton, machine } from "@/components/onboarding/Frame";
 import { moveWithArrows } from "@/components/onboarding/arrowKeys";
 import { EXAMPLE, RawWords, droppedWords } from "@/components/onboarding/Proof";
@@ -145,7 +146,12 @@ export function PolishStep({ busy, onSkip, onNext }: {
         ))}
         {!polish.loading && rows.length === 0 ? <p className="px-[18px] py-5 text-sm text-muted-foreground">No provider of this kind is available here.</p> : null}
       </div>
-      {polish.error ? <p role="alert" className="text-sm text-destructive">{polish.error}</p> : null}
+      {polish.error ? (
+        <div className="flex items-center gap-3">
+          <p role="alert" className="text-sm text-destructive">{polish.error}</p>
+          <GetHelpButton problem="polish" />
+        </div>
+      ) : null}
 
       <div className="flex flex-col items-center gap-2.5">
         <PrimaryButton disabled={busy || !connectedProvider} onClick={onNext}>

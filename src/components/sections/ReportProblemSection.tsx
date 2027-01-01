@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CircleCheck, Check, Compass, Copy, Sparkles, Wrench } from "lucide-react";
+import { AlertCircle, CircleCheck, Check, Compass, Copy, Mail, Sparkles, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/settings/SettingsButton";
@@ -26,21 +26,27 @@ import { useSettings } from "@/contexts/SettingsContext";
 import { useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { useModelManagementContext } from "@/contexts/ModelManagementContext";
 import { getModelDisplayName } from "@/lib/model-display";
+import { openExternalLink } from "@/components/sections/accountLicenseUtils";
 import { createLogger } from "@/lib/logger";
 import { REPORT_EMAIL_MAX_LENGTH, reportEmailError } from "@/lib/reportEmail";
 
 const log = createLogger("report-problem");
+const SUPPORT_EMAIL = "support@voicetypr.com";
+
 export function ReportProblemSection({
   onNavigateSettingsPane,
   onOpenCapabilities,
   onOpenTranscription,
   formOnly = false,
+  initialMessage = "",
 }: {
   onNavigateSettingsPane?: (pane: SettingsPane) => void;
   onOpenCapabilities?: () => void;
   onOpenTranscription?: () => void;
   /** Only the report form, for a dialog that supplies its own title. */
   formOnly?: boolean;
+  /** What the description starts with, such as the setup step that failed. */
+  initialMessage?: string;
 }) {
   const [version, setVersion] = useState<string | null>(null);
   const [announcementOpen, setAnnouncementOpen] = useState(false);
@@ -60,7 +66,7 @@ export function ReportProblemSection({
   }, []);
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(initialMessage);
   const [messageError, setMessageError] = useState("");
   const [submitError, setSubmitError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -275,7 +281,7 @@ export function ReportProblemSection({
           <AlertCircle />
           <AlertTitle>Report not sent</AlertTitle>
           <AlertDescription className="text-muted-foreground">
-            {submitError} Copy the prepared report and send it manually if this keeps happening.
+            {submitError} Copy the prepared report and email it to {SUPPORT_EMAIL}.
           </AlertDescription>
         </Alert>
       ) : null}
@@ -302,6 +308,18 @@ export function ReportProblemSection({
           ) : null}
         </div>
         <div className="flex items-center gap-2">
+          {submitError ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void openExternalLink(`mailto:${SUPPORT_EMAIL}`)}
+              className="text-muted-foreground"
+            >
+              <Mail />
+              Email support
+            </Button>
+          ) : null}
           {fallbackReportData || localOnly ? (
             <Button
               type="button"
