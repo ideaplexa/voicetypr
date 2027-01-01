@@ -63,7 +63,7 @@ describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows the download size of each export", () => {
     list(v3);
     expect(screen.queryByRole("radio", { name: "Use Parakeet V3" })).not.toBeInTheDocument();
-    expect(screen.getByText("25 languages · 948 MB · Live")).toBeInTheDocument();
+    expect(screen.getByText("25 languages · 948 MB · Realtime")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     expect(screen.queryByText(/Update available/)).not.toBeInTheDocument();
   });
@@ -71,7 +71,7 @@ describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows Ultra as its own row at its own size", () => {
     list(ultra);
     expect(screen.getByText("Parakeet Ultra")).toBeInTheDocument();
-    expect(screen.getByText("25 languages · 948 MB · Live")).toBeInTheDocument();
+    expect(screen.getByText("25 languages · 948 MB · Realtime")).toBeInTheDocument();
   });
 
   it("keeps an earlier download in use and offers the update in the row", async () => {
@@ -149,50 +149,55 @@ describe("local delivery labels", () => {
     size: 887_095_296,
   };
 
-  it("labels Whisper rows as live", () => {
+  it("labels TinyASR packs as realtime", () => {
+    list({ ...v3, engine: "tinyasr", name: "tinyasr-en", size: 40_000_000, supported_languages: ["en"] });
+    expect(screen.getByText("English · 40 MB · Realtime")).toBeInTheDocument();
+  });
+
+  it("labels Whisper rows as realtime", () => {
     list(whisper);
-    expect(screen.getByText("99 languages · 834 MB · Live")).toBeInTheDocument();
+    expect(screen.getByText("99 languages · 874 MB · Realtime")).toBeInTheDocument();
   });
 
   it("shows an installed f16 Turbo at the size it takes on disk", () => {
     list({ ...whisper, size: 1_624_555_275 });
-    expect(screen.getByText("99 languages · 1.5 GB · Live")).toBeInTheDocument();
+    expect(screen.getByText("99 languages · 1.6 GB · Realtime")).toBeInTheDocument();
   });
 
-  it("labels native macOS Parakeet rows as live", () => {
+  it("labels native macOS Parakeet rows as realtime", () => {
     list(macParakeet);
-    expect(screen.getByText("25 languages · 904 MB · Live")).toBeInTheDocument();
+    expect(screen.getByText("25 languages · 948 MB · Realtime")).toBeInTheDocument();
   });
 
-  it("labels local Cohere Transcribe Nano rows as live", () => {
+  it("labels local Cohere Transcribe Nano rows as realtime", () => {
     list(cohere);
-    expect(screen.getByText("14 languages · 846 MB · Live")).toBeInTheDocument();
+    expect(screen.getByText("14 languages · 887 MB · Realtime")).toBeInTheDocument();
   });
 
-  it("labels the full-precision Nano row as live", () => {
+  it("labels the full-precision Nano row as realtime", () => {
     list({ ...cohere, name: "cohere-transcribe-2-nano-full" });
-    expect(screen.getByText("14 languages · 846 MB · Live")).toBeInTheDocument();
+    expect(screen.getByText("14 languages · 887 MB · Realtime")).toBeInTheDocument();
   });
 
   it("labels a legacy Nano install as after you stop", () => {
     list({ ...cohere, update_size: 887_095_296 });
-    expect(screen.getByText("14 languages · 846 MB · After you stop")).toBeInTheDocument();
-    expect(screen.queryByText("14 languages · 846 MB · Live")).not.toBeInTheDocument();
+    expect(screen.getByText("14 languages · 887 MB · After you stop")).toBeInTheDocument();
+    expect(screen.queryByText("14 languages · 887 MB · Realtime")).not.toBeInTheDocument();
   });
 
   it("labels Nano as after you stop while the Nano Metal pilot serves", () => {
     list(cohere, { nanoMetalPilot: true });
-    expect(screen.getByText("14 languages · 846 MB · After you stop")).toBeInTheDocument();
-    expect(screen.queryByText("14 languages · 846 MB · Live")).not.toBeInTheDocument();
+    expect(screen.getByText("14 languages · 887 MB · After you stop")).toBeInTheDocument();
+    expect(screen.queryByText("14 languages · 887 MB · Realtime")).not.toBeInTheDocument();
   });
 
   it("keeps local Cohere Transcribe Full rows after you stop", () => {
     list({ ...cohere, size: 2_262_420_058, name: "cohere-transcribe-2-8bit", display_name: "Cohere Transcribe 2 (8-bit)" });
-    expect(screen.getByText("14 languages · 2.1 GB · After you stop")).toBeInTheDocument();
+    expect(screen.getByText("14 languages · 2.3 GB · After you stop")).toBeInTheDocument();
   });
 
   it("keeps legacy FP16 Cohere Transcribe Full rows after you stop", () => {
     list({ ...cohere, size: 4_255_175_806, name: "cohere-transcribe-2-full", display_name: "Cohere Transcribe 2 (full)" });
-    expect(screen.getByText("14 languages · 4.0 GB · After you stop")).toBeInTheDocument();
+    expect(screen.getByText("14 languages · 4.3 GB · After you stop")).toBeInTheDocument();
   });
 });

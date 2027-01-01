@@ -189,11 +189,11 @@ describe("Transcription source cards", () => {
     const user = userEvent.setup();
     const props = renderModels();
     expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Soniox v6 · Shows words as you speak · Audio files")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Another computer" }));
     expect(screen.getByRole("button", { name: "Another computer" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByText("No other computers yet")).toBeInTheDocument();
-    expect(screen.queryByText("Soniox v6 · Shows words as you speak · Audio files")).not.toBeInTheDocument();
+    expect(screen.queryByText("Soniox v6 · Realtime · Audio files")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "This Mac" }));
     expect(screen.getByRole("button", { name: "This Mac" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Cloud" }));
@@ -283,7 +283,7 @@ describe("Transcription source cards", () => {
     try {
       render(<ControlledSources currentModel="tiny" initialFilter="cloud" />);
       expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByText("Soniox v6 · Shows words as you speak · Audio files")).toBeInTheDocument();
+      expect(screen.getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
       expect(errorSpy.mock.calls.flat().some((arg) => typeof arg === "string" && arg.includes("Cannot update a component"))).toBe(false);
     } finally {
       errorSpy.mockRestore();
@@ -349,8 +349,8 @@ describe("Transcription source cards", () => {
         ["groq", groq],
       ],
     });
-    expect(screen.getByText("GPT Transcribe · Shows words after you stop · Audio files")).toBeInTheDocument();
-    expect(screen.getByText("Soniox v6 · Shows words as you speak · Audio files")).toBeInTheDocument();
+    expect(screen.getByText("GPT Transcribe · After you stop · Audio files")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
     expect(
       screen.getByRole("combobox", { name: "Groq transcription model" }),
     ).toBeInTheDocument();

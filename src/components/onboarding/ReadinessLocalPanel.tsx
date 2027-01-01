@@ -1,3 +1,4 @@
+import { formatModelSize } from "@/lib/formatModelSize";
 import { moveWithArrows } from "@/components/onboarding/arrowKeys";
 import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import { supportsSpokenLanguage } from "@/components/onboarding/useOfflinePreparation";
@@ -38,18 +39,13 @@ export interface ReadinessLocalPanelProps {
 const ABOUT: Record<string, string> = {
   "Parakeet V3": "Fast · 25 languages",
   "Parakeet Ultra": "Fast · higher accuracy · 25 languages",
-  "Parakeet Unified (English)": "English · live words",
-  "Nemotron 3.5": "Many languages · live words",
+  "Parakeet Unified (English)": "English · Realtime",
+  "Nemotron 3.5": "Many languages · Realtime",
   "Parakeet V2 (English)": "English",
   "Large v3 Turbo": "Many languages",
   "Large v3": "Many languages · largest",
   "Small (English)": "English",
   "Base (English)": "English · smallest",
-};
-
-const size = (bytes: number | undefined) => {
-  const mb = (bytes ?? 0) / (1024 * 1024);
-  return mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 };
 
 /** The on-device models the panel lists, recommended first. */
@@ -106,14 +102,13 @@ export function ReadinessLocalPanel({
     const about = ABOUT[model.display_name] ??
       ((model.supported_languages?.length ?? 0) > 1 ? "Many languages" : "English");
     const percent = verifying ? 100 : Math.round(progress ?? 0);
-    const downloadedMb = Math.round(((model.size ?? 0) * percent / 100) / (1024 * 1024));
-    const totalMb = Math.round((model.size ?? 0) / (1024 * 1024));
+    const total = model.size ?? 0;
     const status = ready
       ? currentModel === name ? `Ready on this ${machine}` : "Downloaded"
       : error
         ? `The download stopped. ${failureReason(error)}`
         : progress !== undefined || verifying
-          ? `${downloadedMb} of ${totalMb} MB · ${percent}%`
+          ? `${formatModelSize((total * percent) / 100)} of ${formatModelSize(total)} · ${percent}%`
           : "Not downloaded yet";
     return (
       <div key={name} className={cn("flex flex-col gap-4 rounded-[14px] border p-[18px]", featured ? (on ? "border-sage bg-sage-bg" : "border-border bg-card") : "border-border bg-card")}>
@@ -142,7 +137,7 @@ export function ReadinessLocalPanel({
             </span>
           </button>
           <span className="flex flex-col items-end gap-1 text-sm text-muted-foreground tabular-nums">
-            <span>{size(model.size)}</span>
+            <span>{formatModelSize(total)}</span>
             {inUse ? <span className="font-medium text-sage">In use</span> : null}
           </span>
         </div>

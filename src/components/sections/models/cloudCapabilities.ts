@@ -5,9 +5,9 @@ import cloudDelivery from "./cloudDelivery.json";
 // resolver in provider_capabilities/resolve.rs. Muse streams completed turns
 // without tentative words. AssemblyAI realtime covers 32 languages.
 const DELIVERY_LABELS = {
-  live_words: "Shows words as you speak",
-  live_turns: "Shows words as you speak, a sentence at a time",
-  after_you_stop: "Shows words after you stop",
+  live_words: "Realtime",
+  live_turns: "Realtime, a sentence at a time",
+  after_you_stop: "After you stop",
 };
 
 type DeliveryMode = keyof typeof DELIVERY_LABELS;
@@ -17,7 +17,7 @@ const isDeliveryMode = (value: string | undefined): value is DeliveryMode =>
   value !== undefined && Object.prototype.hasOwnProperty.call(DELIVERY_LABELS, value);
 
 export function cloudCapabilityLabel(engine: SpeechModelEngine): string {
-  if (engine === "assemblyai") return "Shows words as you speak in 32 languages · Audio files";
+  if (engine === "assemblyai") return "Realtime in 32 languages · Audio files";
   const delivery = (cloudDelivery as Partial<Record<SpeechModelEngine, string>>)[engine];
   return `${DELIVERY_LABELS[isDeliveryMode(delivery) ? delivery : "after_you_stop"]} · Audio files`;
 }

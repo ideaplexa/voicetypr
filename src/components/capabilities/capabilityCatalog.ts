@@ -35,8 +35,8 @@ export function capabilityGroups(streams: boolean, polish: PolishReadiness | nul
         { id: "hold", art: "hold", title: "Shortcut and Hold to talk", line: "Press your shortcut to start and stop, or hold it while you talk.", badge: "Works now", target: { screen: "recording", label: "Open Recording" } },
         { id: "pill", art: "pill", title: "The pill", line: "Hover it for Stop and Cancel; its chips switch style, engine, microphone and language.", badge: "Works now", target: { screen: "recording", label: "Open Recording" } },
         streams
-          ? { id: "realtime", art: "realtime", title: "Real-time words", line: "See the text while you talk.", badge: "Works now", target: { screen: "transcription", label: "Open Transcription" } }
-          : { id: "realtime", art: "realtime", title: "Real-time words", line: "See the text while you talk.", badge: "Needs a source that streams", target: { screen: "transcription", label: "Open Transcription" } },
+          ? { id: "realtime", art: "realtime", title: "Realtime words", line: "See the text while you talk.", badge: "Works now", target: { screen: "transcription", label: "Open Transcription" } }
+          : { id: "realtime", art: "realtime", title: "Realtime words", line: "See the text while you talk.", badge: "Needs a source that streams", target: { screen: "transcription", label: "Open Transcription" } },
         { id: "kept", art: "retry", title: "Retry a failed take", line: "If a take can't be transcribed, retry it from History while its audio is kept.", badge: "Works now", target: { pane: "storage", label: "Open Storage" } },
         { id: "tray", art: "tray", title: isMacOS ? "Menu bar" : "System tray", line: `Start, stop, retry and switch settings from the Voicetypr icon in the ${isMacOS ? "menu bar" : "system tray"}.`, badge: "Works now" },
         { id: "media", art: "media", title: "Pause media and sounds", line: "Pause playing media while you dictate, and choose optional sounds.", badge: "Works now", target: { screen: "recording", label: "Open Recording" } },
@@ -45,7 +45,7 @@ export function capabilityGroups(streams: boolean, polish: PolishReadiness | nul
     {
       title: "Engines",
       items: [
-        { id: "on_device", art: "model", title: "On-device models", line: "Private and offline, from about 150 MB to 4.3 GB.", badge: "Download", target: { screen: "transcription", label: "Open Transcription" } },
+        { id: "on_device", art: "model", title: "On-device models", line: "Private and offline. Each model shows its download size.", badge: "Download", target: { screen: "transcription", label: "Open Transcription" } },
         { id: "cloud", art: "cloud", title: "Cloud, with your key", line: "Soniox, Gemini, Meta Muse, AssemblyAI, Deepgram, OpenAI, Groq or Cohere; your audio goes to that provider.", badge: "Needs a key", target: { screen: "transcription", label: "Open Transcription" } },
         { id: "remote", art: "remote", title: "Another computer", line: "Send your audio to a stronger Voicetypr on your network.", badge: "Needs a second computer", target: { screen: "transcription", label: "Open Transcription" } },
         { id: "share", art: "share", title: `Share this ${computer}`, line: "Let your other computers on a trusted network use this one as their engine.", badge: "Needs a second computer", target: { pane: "network", label: "Open Network sharing" } },

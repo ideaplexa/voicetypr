@@ -47,7 +47,7 @@ describe("RecordingIndicatorCard live words", () => {
     );
   });
 
-  it("is active and toggles when the model streams and Real-time words is on", async () => {
+  it("is active and toggles when the model streams and Realtime words is on", async () => {
     streams = true;
     render(<RecordingIndicatorCard />);
     await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
@@ -64,11 +64,11 @@ describe("RecordingIndicatorCard live words", () => {
     await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
     const toggle = screen.getByRole("switch", { name: "Show words in the pill" });
     expect(toggle).toHaveAttribute("aria-disabled", "true");
-    await userEvent.click(screen.getByRole("button", { name: "Turn on Real-time words in Transcription" }));
+    await userEvent.click(screen.getByRole("button", { name: "Turn on Realtime words in Transcription" }));
     expect(mocks.emit).toHaveBeenCalledWith("navigate-to-section", "transcription");
   });
 
-  it("is disabled when Real-time words is off", async () => {
+  it("is disabled when Realtime words is off", async () => {
     streams = true;
     mockSettings = { ...mockSettings, transcription_mode: "regular" };
     render(<RecordingIndicatorCard />);

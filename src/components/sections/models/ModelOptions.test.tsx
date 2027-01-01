@@ -147,7 +147,7 @@ describe("Gemini cleanup option", () => {
     expect(screen.queryByRole("switch", { name: "Remove filler words" })).toBeNull();
   });
 
-  it("keeps the upload selector when Live is opted in but Real-time words is off", () => {
+  it("keeps the upload selector when Live is opted in but Realtime words is off", () => {
     mocks.settings = { transcription_mode: "regular", gemini_live_streaming: true };
     renderOptions("gemini");
     expect(choice("Voicetypr cleanup")).toHaveAttribute("aria-pressed", "true");
@@ -177,7 +177,7 @@ describe("Live streaming opt-ins", () => {
     expect(screen.getByText(/\$0\.017\/min instead of \$0\.0045\/min/)).toBeInTheDocument();
   });
 
-  it("saves the opt-in, and Real-time words is offered once the save lands", async () => {
+  it("saves the opt-in, and Realtime words is offered once the save lands", async () => {
     renderOptions("openai");
     render(<RealtimeWordsRow engine="openai" modelName="openai" />);
     await waitFor(() =>
@@ -192,7 +192,7 @@ describe("Live streaming opt-ins", () => {
     expect(mocks.updateSettings).toHaveBeenCalledWith({ openai_realtime_streaming: true });
     // Rust emits this once the opt-in is saved.
     act(() => mocks.listeners.get("settings-changed")?.forEach((handler) => handler()));
-    expect(await screen.findByRole("switch", { name: "Real-time words" })).not.toBeChecked();
+    expect(await screen.findByRole("switch", { name: "Realtime words" })).not.toBeChecked();
   });
 
   it("keeps Gemini Live off until explicitly selected", async () => {
@@ -222,7 +222,7 @@ describe("Live streaming opt-ins", () => {
 
 describe("cloud delivery labels", () => {
   it("says Muse delivers turns, not live words", () => {
-    expect(cloudCapabilityLabel("muse")).toBe("Shows words as you speak, a sentence at a time · Audio files");
-    expect(cloudCapabilityLabel("deepgram")).toBe("Shows words as you speak · Audio files");
+    expect(cloudCapabilityLabel("muse")).toBe("Realtime, a sentence at a time · Audio files");
+    expect(cloudCapabilityLabel("deepgram")).toBe("Realtime · Audio files");
   });
 });

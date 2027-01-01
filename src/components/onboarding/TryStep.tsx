@@ -1,3 +1,4 @@
+import { formatModelSize } from "@/lib/formatModelSize";
 import appIcon from "../../../src-tauri/icons/128x128@2x.png";
 import { PillPreview } from "@/components/discovery/PillPreview";
 import { MicrophoneSelection } from "@/components/MicrophoneSelection";
@@ -25,8 +26,6 @@ export interface TryDownload {
   verifying: boolean;
   onRetry: () => void;
 }
-
-const mb = (bytes: number) => Math.round(bytes / (1024 * 1024));
 
 /** Where a try's words are shown. A picture of a note, not a field: nothing is typed or saved here. */
 function PracticeNote({ children, tag }: { children: React.ReactNode; tag?: string }) {
@@ -196,7 +195,7 @@ export function TryStep({
               <span className="flex-1 text-base font-semibold text-foreground">{download.model}</span>
               {download.error ? null : (
                 <span className="text-sm text-muted-foreground tabular-nums">
-                  {download.size ? `${mb((download.size * percent) / 100)} of ${mb(download.size)} MB · ${percent}%` : `${percent}%`}
+                  {download.size ? `${formatModelSize((download.size * percent) / 100)} of ${formatModelSize(download.size)} · ${percent}%` : `${percent}%`}
                 </span>
               )}
             </div>

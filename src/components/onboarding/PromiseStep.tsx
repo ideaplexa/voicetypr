@@ -48,7 +48,7 @@ export function PromiseStep({ busy, onBegin }: { busy: boolean; onBegin: () => v
         <div className="flex flex-col items-center gap-1.5 text-center text-sm text-muted-foreground">
           <p>Free for 7 days, no card. We ask for your name and email at the end.</p>
           <p className="text-balance">
-            Takes about three minutes, plus the download if you transcribe on this {machine} (500 MB to 1.6 GB). The cleanup shown is optional.
+            Takes about three minutes, plus the download if you transcribe on this {machine} (usually 500 MB to 1 GB). The cleanup shown is optional.
           </p>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { formatModelSize } from "@/lib/formatModelSize";
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Download, Trash2, Wrench, X } from "lucide-react";
@@ -13,11 +14,6 @@ import type { LocalLightDeliveryState, LocalLightStatus } from "@/types";
 
 const log = createLogger("local-light");
 const EVENT = "local-light-delivery-changed";
-
-function sizeLabel(bytes: number): string {
-  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
-  return `${Math.round(bytes / 1_000_000)} MB`;
-}
 
 function downloading(state: LocalLightDeliveryState): { received: number; total: number } | null {
   return state.state === "downloading" ? state : null;
@@ -204,13 +200,13 @@ export function LocalLightSetting({
         <div className="flex flex-wrap items-center gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-[13px] font-medium text-foreground">
-              On-device cleanup{displayedSize > 0 ? ` · ${sizeLabel(displayedSize)}` : ""}
+              On-device cleanup{displayedSize > 0 ? ` · ${formatModelSize(displayedSize)}` : ""}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {status.state.state === "unsupported"
                 ? "Local Light isn’t available on this computer."
                 : progress
-                  ? `Downloading ${Math.min(100, Math.round((progress.received / Math.max(progress.total, 1)) * 100))}% of ${sizeLabel(progress.total)}`
+                  ? `Downloading ${Math.min(100, Math.round((progress.received / Math.max(progress.total, 1)) * 100))}% of ${formatModelSize(progress.total)}`
                   : status.state.state === "ready"
                     ? "Runs privately on this computer."
                     : status.state.state === "needs_repair"

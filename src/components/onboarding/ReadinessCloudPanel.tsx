@@ -20,10 +20,10 @@ export interface ReadinessCloudPanelProps {
 
 /** The frames' line for each provider: whether words appear while you speak. */
 const ABOUT: Record<string, string> = {
-  Soniox: "Live words",
-  Deepgram: "Live words",
-  "Meta Muse": "Live words",
-  AssemblyAI: "Live words",
+  Soniox: "Realtime",
+  Deepgram: "Realtime",
+  "Meta Muse": "Realtime",
+  AssemblyAI: "Realtime",
 };
 
 const ORDER = ["Soniox", "Deepgram", "Meta Muse", "AssemblyAI", "OpenAI", "Groq", "Cohere", "Gemini"];
