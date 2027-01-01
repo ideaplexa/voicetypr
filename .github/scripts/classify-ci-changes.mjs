@@ -30,6 +30,7 @@ const NATIVE_ONLY_PREFIXES = [
 // Files embedded via include_str! in unconditional (macOS + Windows) Rust tests.
 const CROSS_PLATFORM_EMBEDDED_NATIVE_FILES = new Set([
   'sidecar/whisper-vulkan/src/main.rs',
+  'sidecar/whisper-vulkan/src/decode.rs',
   'sidecar/parakeet-swift/Sources/main.swift',
   'src-tauri/tauri.windows.conf.json',
   'src-tauri/windows/installer-hooks.nsh',

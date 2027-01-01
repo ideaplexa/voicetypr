@@ -198,14 +198,19 @@ describe('CI change classification', () => {
     });
 
     // Embedded via include_str! in unconditional Rust tests -> runs both platform checks.
-    const vulkanMain = classifyChangedFiles(['sidecar/whisper-vulkan/src/main.rs']);
-    assertLanes(vulkanMain, {
-      macosChecksRequired: true,
-      windowsChecksRequired: true,
-      macosBundleRequired: false,
-      windowsBundleRequired: true,
-      windowsHaswellSdeRequired: true,
-    });
+    for (const embeddedVulkan of [
+      'sidecar/whisper-vulkan/src/main.rs',
+      'sidecar/whisper-vulkan/src/decode.rs',
+    ]) {
+      const vulkanEmbedded = classifyChangedFiles([embeddedVulkan]);
+      assertLanes(vulkanEmbedded, {
+        macosChecksRequired: true,
+        windowsChecksRequired: true,
+        macosBundleRequired: false,
+        windowsBundleRequired: true,
+        windowsHaswellSdeRequired: true,
+      });
+    }
 
     const windowsConf = classifyChangedFiles(['src-tauri/tauri.windows.conf.json']);
     assertLanes(windowsConf, {

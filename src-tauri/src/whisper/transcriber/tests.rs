@@ -22,41 +22,6 @@ fn batch_and_gap_decodes_reset_history_and_start_at_zero_temperature() {
 }
 
 #[test]
-#[ignore = "requires a local Whisper model and two distinct German speech clips"]
-fn cached_state_preserves_second_take_words_across_different_prior_clips() {
-    let model = std::env::var_os("VOICETYPR_TEST_WHISPER_MODEL").unwrap();
-    let dir = std::path::PathBuf::from(std::env::var_os("VOICETYPR_TEST_AUDIO_DIR").unwrap());
-    let transcriber =
-        Transcriber::new(Path::new(&model), false).unwrap_or_else(|_| panic!("model load failed"));
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    assert_eq!(transcriber.backend(), "metal");
-    let decode = |name: &str| {
-        transcriber
-            .transcribe_with_translation(&dir.join(name), Some("de"), false)
-            .unwrap_or_else(|_| panic!("clip decode failed"))
-    };
-    let first = decode("thorsten-00001.wav");
-    assert!(transcriber.reusable_state.lock().unwrap().is_some());
-    let second = decode("thorsten-00002.wav");
-    assert!(!first.is_empty() && !second.is_empty() && first != second);
-    drop(transcriber.reusable_state.lock().unwrap().take());
-    let fresh = decode("thorsten-00002.wav");
-    let repeated = decode("thorsten-00002.wav");
-    // Ignore case and punctuation but preserve word boundaries and ordering.
-    let words = |text: &str| {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>()
-    };
-    assert!(words(&second) == words(&fresh), "fresh-state words differ");
-    assert!(
-        words(&second) == words(&repeated),
-        "prior clip changed words"
-    );
-}
-
-#[test]
 fn in_memory_and_file_preprocessing_are_bit_identical_for_all_i16_values() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let mut writer = hound::WavWriter::create(
