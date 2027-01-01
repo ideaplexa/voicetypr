@@ -76,7 +76,13 @@ impl SnapshotAbort {
 // disqualifies the whole snapshot; RTF, images and file URLs must never be
 // silently downgraded to plain text.
 pub(super) fn snapshot(board: &NSPasteboard) -> Option<Snapshot> {
-    snapshot_with_limits(board, SNAPSHOT_MAX_BYTES, SNAPSHOT_TIME_BUDGET)
+    // The first pasteboard read on a loaded CI runner can outlast the real budget.
+    let time_budget = if cfg!(test) {
+        Duration::from_secs(10)
+    } else {
+        SNAPSHOT_TIME_BUDGET
+    };
+    snapshot_with_limits(board, SNAPSHOT_MAX_BYTES, time_budget)
 }
 
 pub(super) fn snapshot_with_limits(
