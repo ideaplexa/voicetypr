@@ -11,7 +11,7 @@ import type { LicenseStatus, TrialStartError } from "@/types";
 import type { ScreenId } from "@/components/navigation";
 
 vi.mock("@/lib/platform", () => ({ isMacOS: true, isWindows: false, isLinux: false }));
-vi.mock("@/components/sections/ReportProblemSection", () => ({ ReportProblemSection: () => <p>Report a problem form</p> }));
+vi.mock("@/components/sections/ReportProblemSection", () => ({ ReportProblemSection: ({ initialMessage }: { initialMessage?: string }) => <textarea aria-label="Report message" defaultValue={initialMessage} /> }));
 const shellOpen = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-shell", () => ({ open: shellOpen }));
 
@@ -624,4 +624,39 @@ it("offers the two plain modes when Tap or hold is not in use", async () => {
   launch();
   expect(await screen.findByRole("radio", { name: /^press to start/i })).toBeChecked();
   expect(screen.queryByRole("radio", { name: /^tap or hold/i })).toBeNull();
+});
+
+it("opens the report about a failed download from Get help, and an empty one from Report a problem", async () => {
+  rememberResumeStep("engine");
+  const user = userEvent.setup();
+  launch({ localReady: false });
+  await click(user, "Download Parakeet V3");
+  expect(screen.queryByRole("button", { name: "Get help" })).toBeNull();
+  await act(async () => emit("download-error", { model: "parakeet-v3", engine: "parakeet", error: "failed writing /Users/ada/models" }));
+  await click(user, "Get help");
+  const report = within(await screen.findByRole("dialog", { name: "Report a problem" }));
+  expect(report.getByLabelText("Report message")).toHaveValue(
+    "Setup step 4 of 8 (setting up your voice): the voice model download stopped.\n\n",
+  );
+  await user.click(report.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await click(user, "Report a problem");
+  expect(await screen.findByLabelText("Report message")).toHaveValue("");
+});
+
+it("names no one on the trial screen, and offers Get help when Voicetypr can’t be reached", async () => {
+  rememberResumeStep("buy");
+  const user = userEvent.setup();
+  launch({ licenseStatus: null, onStartTrial: async () => "trial_unreachable" });
+  await screen.findByRole("heading", { name: "Start Your Trial" });
+  expect(screen.getByText(/We ask so we can reach you\./)).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(/moinul/i);
+  await user.type(screen.getByLabelText("Name"), "Ada");
+  await user.type(screen.getByLabelText("Email"), "ada@example.com");
+  await click(user, "Start 7-day trial");
+  await screen.findByRole("heading", { name: "Can’t Reach Voicetypr" });
+  await click(user, "Get help");
+  expect(await screen.findByLabelText("Report message")).toHaveValue(
+    "Setup step 8 of 8 (your trial or license): Voicetypr couldn’t be reached.\n\n",
+  );
 });

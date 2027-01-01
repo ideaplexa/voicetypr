@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { moveWithArrows } from "@/components/onboarding/arrowKeys";
 import type { PermissionState } from "@/components/onboarding/onboardingTypes";
 import { PermissionsStep } from "@/components/onboarding/PermissionsStep";
@@ -76,6 +77,7 @@ export function SetupStep({
             {status === "checking" ? "Checking…" : status === "not_determined" ? "Allow microphone" : "Open microphone settings"}
           </SecondaryButton>
         )}
+        {status === "denied" || status === "restricted" ? <GetHelpButton problem="microphone-permission" /> : null}
         <div className="flex flex-col items-center gap-2.5">
           <PrimaryButton disabled={nextDisabled || saving || (micGranted && micTrouble)} onClick={onNext}>Continue</PrimaryButton>
           {micGranted && micTrouble ? <QuietButton disabled={saving} onClick={onNext}>Continue anyway</QuietButton> : null}
@@ -178,6 +180,7 @@ function ShortcutProof({ caps, saving, onChangeShortcut }: { caps: string[]; sav
             <Pencil aria-hidden="true" className="size-3.5" />
             Change
           </QuietButton>
+          {listening === "failed" && !pressed ? <GetHelpButton problem="shortcut" /> : null}
         </div>
       </div>
     </>

@@ -1,3 +1,4 @@
+import { GetHelpButton } from "@/components/onboarding/GetHelp";
 import { validateTrialContact } from "@/components/TrialStartForm";
 import { FrameHeading, PrimaryButton, SecondaryButton } from "@/components/onboarding/Frame";
 import { TrialUnreachableStep } from "@/components/onboarding/LicenceStates";
@@ -99,14 +100,17 @@ export function TrialStep({
         {field("name", "Name", nameRef, name, setName, "text", "name")}
         {field("email", "Email", emailRef, email, setEmail, "email", "email")}
       </div>
-      <p className="self-stretch text-center text-sm leading-[1.45] text-muted-foreground">We ask so Moinul can reach you. {TRIAL_NOTICE}</p>
+      <p className="self-stretch text-center text-sm leading-[1.45] text-muted-foreground">We ask so we can reach you. {TRIAL_NOTICE}</p>
       <PrimaryButton type="submit" className="self-stretch" disabled={pending} aria-busy={pending}>Start 7-day trial</PrimaryButton>
       <div className="flex items-center gap-4">
         <SecondaryButton onClick={onBuy}>Buy Voicetypr</SecondaryButton>
         <SecondaryButton onClick={onHaveKey}>I have a license key</SecondaryButton>
       </div>
       {problem === "rate_limited" ? (
-        <p role="alert" className="text-center text-[13px] text-destructive">Too many attempts, so your trial hasn’t started. Wait a few minutes, then try again.</p>
+        <div className="flex flex-col items-center gap-2">
+          <p role="alert" className="text-center text-[13px] text-destructive">Too many attempts, so your trial hasn’t started. Wait a few minutes, then try again.</p>
+          <GetHelpButton problem="trial-start" />
+        </div>
       ) : null}
       {problem === "email_used" ? (
         <div role="alert" className="flex flex-col items-center gap-3 text-center">
@@ -117,13 +121,14 @@ export function TrialStep({
             <SecondaryButton onClick={onHaveKey}>I have a license key</SecondaryButton>
             <SecondaryButton onClick={() => { setProblem(null); emailRef.current?.focus(); }}>Use another email</SecondaryButton>
           </div>
+          <GetHelpButton problem="trial-start" />
         </div>
       ) : null}
     </form>
   );
 }
 
-/** Under 12: the founder line and the agreement. */
+/** Under the trial form: the agreement. */
 export function TrialFooter() {
   const link = (href: string, text: string) => (
     <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => void openExternalLink(href)}>
@@ -132,7 +137,6 @@ export function TrialFooter() {
   );
   return (
     <div className="flex flex-col items-center gap-1.5">
-      <p className="text-[13.5px] text-muted-foreground">Made by Moinul. I read every email.</p>
       <p className="flex gap-1 text-[12.5px] text-text-3">
         By starting you agree to the {link("https://voicetypr.com/terms", "Terms")} and {link("https://voicetypr.com/privacy", "Privacy Policy.")}
       </p>
