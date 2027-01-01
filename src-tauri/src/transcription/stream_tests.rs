@@ -176,7 +176,11 @@ fn capability_shape_for_every_current_engine() {
     // streaming (plan 043) is result-authoritative (plan 043b): WS-final is the
     // pasted text; REST-on-WAV runs only as fallback. Deepgram realtime streaming
     // (plan 044) mirrors Soniox's stance. The rest are final-only.
-    for local_decode_ahead in [ProviderEngine::Whisper, ProviderEngine::Parakeet] {
+    for local_decode_ahead in [
+        ProviderEngine::Whisper,
+        ProviderEngine::Parakeet,
+        ProviderEngine::TinyAsr,
+    ] {
         if local_decode_ahead == ProviderEngine::Parakeet
             && !cfg!(any(target_os = "macos", target_os = "windows"))
         {

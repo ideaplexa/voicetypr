@@ -5,7 +5,10 @@ use super::{
 use crate::{transcription::request::CancellationToken, writing::WritingSettings};
 use std::{
     path::Path,
-    sync::{LazyLock, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock, Mutex, MutexGuard,
+    },
 };
 use tinyasr::{lid, Models, Transcription};
 
@@ -14,17 +17,80 @@ pub(crate) const MIN_AUTO_LID_PROB: f32 = 0.55;
 
 #[derive(Default)]
 pub struct TinyAsrEngine {
-    resident: Option<(&'static str, Models)>,
+    resident: Option<(&'static str, Arc<Models>)>,
     last_language: Option<String>,
-    lid: Option<lid::Model>,
+    lid: Option<Arc<lid::Model>>,
     closed: bool,
+    /// Tripped by [`unload`](TinyAsrEngine::unload), so a live session never
+    /// keeps an unloaded pack in memory. Every load after it gets a new one.
+    revoked: Arc<AtomicBool>,
+}
+
+/// Beam of the batch decode and of a live session: their text must match.
+pub(super) const BEAM: usize = 2;
+const MISSING: &str = "Download a matching TinyASR pack in Transcription.";
+
+/// A loaded pack that outlives the engine lock.
+pub(super) struct Loaded {
+    pub models: Arc<Models>,
+    pub revoked: Arc<AtomicBool>,
+}
+
+/// Chooses the language of an `auto` take among the installed packs' ones.
+pub(super) struct Detector {
+    candidates: Vec<&'static str>,
+    last_language: Option<String>,
+    /// `None` when there is only one candidate.
+    lid: Option<Arc<lid::Model>>,
+}
+
+type Heard<'a> = (Option<(String, f32)>, Vec<(&'a str, f32)>);
+
+impl Detector {
+    /// The only language there is to choose.
+    pub fn only(&self) -> Option<&'static str> {
+        self.lid.is_none().then(|| self.candidates[0])
+    }
+
+    /// Samples of speech in `audio`.
+    pub fn speech(&self, audio: &[f32]) -> usize {
+        let ranges = self.lid.as_ref().and_then(|lid| lid.speech_ranges(audio));
+        ranges.map_or(audio.len(), |r| r.iter().map(|(from, to)| to - from).sum())
+    }
+
+    fn hear(&self, audio: &[f32]) -> Heard<'_> {
+        self.lid.as_ref().map_or((None, Vec::new()), |lid| {
+            lid.detect_with_top(audio, &self.candidates, 3, lid::Mode::Fast)
+        })
+    }
+
+    pub fn choose(&self, audio: &[f32]) -> String {
+        let (detected, top) = self.hear(audio);
+        let last = self.last_language.as_deref();
+        select_auto_language(&self.candidates, last, detected, &top)
+    }
+
+    /// The language only when the model is sure of it.
+    pub fn confident(&self, audio: &[f32]) -> Option<String> {
+        let (detected, top) = self.hear(audio);
+        let sure = detected
+            .as_ref()
+            .is_some_and(|(_, p)| *p >= MIN_AUTO_LID_PROB);
+        sure.then(|| select_auto_language(&self.candidates, None, detected, &top))
+    }
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, usize::from)
+        .clamp(2, 4)
 }
 static ENGINE: LazyLock<Mutex<TinyAsrEngine>> = LazyLock::new(Default::default);
 pub fn lock() -> MutexGuard<'static, TinyAsrEngine> {
     ENGINE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn context_phrases(settings: &WritingSettings, language: &str) -> Vec<String> {
+pub(crate) fn context_phrases(settings: &WritingSettings, language: &str) -> Vec<String> {
     crate::writing::effective_vocabulary_terms(settings, Some(language))
         .into_iter()
         .filter(|s| !s.trim().is_empty() && s.len() <= 256)
@@ -85,6 +151,7 @@ fn select_auto_language(
 
 impl TinyAsrEngine {
     pub fn unload(&mut self) {
+        std::mem::take(&mut self.revoked).store(true, Ordering::SeqCst);
         self.lid = None;
         self.resident = None;
         self.last_language = None;
@@ -93,6 +160,69 @@ impl TinyAsrEngine {
         self.closed = true;
         self.unload();
     }
+    /// Remembers what an accepted live transcript was spoken in, as a decode does.
+    pub fn remember_language(&mut self, language: String) {
+        self.last_language = Some(language);
+    }
+
+    pub(super) fn detector(&mut self, dir: &Path) -> Result<Detector, &'static str> {
+        if self.closed {
+            return Err("Transcription cancelled");
+        }
+        let mut candidates: Vec<&'static str> = Vec::new();
+        for code in manager::installed(dir).iter().flat_map(|p| &p.languages) {
+            if !candidates.contains(&code.as_str()) {
+                candidates.push(code);
+            }
+        }
+        if candidates.is_empty() {
+            return Err(MISSING);
+        }
+        let lid = if candidates.len() == 1 {
+            None
+        } else if let Some(lid) = &self.lid {
+            Some(lid.clone())
+        } else {
+            let error = "Cannot load TinyASR language detection";
+            let mut lid =
+                lid::Model::from_file(CATALOG.shared.tinylid.path(dir)).map_err(|_| error)?;
+            let vad = std::fs::read(CATALOG.shared.silero_vad.path(dir)).map_err(|_| error)?;
+            lid.set_vad(&vad).map_err(|_| error)?;
+            lid.set_threads(threads());
+            Some(self.lid.insert(Arc::new(lid)).clone())
+        };
+        Ok(Detector {
+            candidates,
+            last_language: self.last_language.clone(),
+            lid,
+        })
+    }
+
+    /// The pack for `language`, kept loaded for the next take.
+    pub(super) fn load(&mut self, dir: &Path, language: &str) -> Result<Loaded, &'static str> {
+        if self.closed {
+            return Err("Transcription cancelled");
+        }
+        let available = manager::installed(dir);
+        let pack = matching(language, |p| available.iter().any(|a| a.id == p.id)).ok_or(MISSING)?;
+        let resident = self.resident.take().filter(|(id, _)| *id == pack.id);
+        let models = match resident {
+            Some((_, models)) => models,
+            None => {
+                let vad = CATALOG.shared.silero_vad.path(dir);
+                let mut models = Models::load_file(pack.path(dir), vad)
+                    .map_err(|_| "Cannot load TinyASR pack")?;
+                models.set_threads(threads());
+                Arc::new(models)
+            }
+        };
+        self.resident = Some((&pack.id, models.clone()));
+        Ok(Loaded {
+            models,
+            revoked: self.revoked.clone(),
+        })
+    }
+
     pub fn decode(
         &mut self,
         dir: &Path,
@@ -104,57 +234,17 @@ impl TinyAsrEngine {
         if self.closed || cancel.is_cancelled() {
             return Err("Transcription cancelled");
         }
-        let available = manager::installed(dir);
-        let threads = std::thread::available_parallelism()
-            .map_or(2, usize::from)
-            .clamp(2, 4);
-        let vad = CATALOG.shared.silero_vad.path(dir);
-        let missing = "Download a matching TinyASR pack in Transcription.";
         let language = if requested == "auto" {
-            let mut candidates: Vec<&str> = Vec::new();
-            for code in available
-                .iter()
-                .flat_map(|p| p.languages.iter().map(String::as_str))
-            {
-                if !candidates.contains(&code) {
-                    candidates.push(code);
-                }
-            }
-            let first = *candidates.first().ok_or(missing)?;
-            if candidates.len() == 1 {
-                first.to_owned()
-            } else {
-                if self.lid.is_none() {
-                    let error = "Cannot load TinyASR language detection";
-                    let mut lid = lid::Model::from_file(CATALOG.shared.tinylid.path(dir))
-                        .map_err(|_| error)?;
-                    lid.set_vad(&std::fs::read(&vad).map_err(|_| error)?)
-                        .map_err(|_| error)?;
-                    lid.set_threads(threads);
-                    self.lid = Some(lid);
-                }
-                let (detected, top) = self
-                    .lid
-                    .as_ref()
-                    .map(|m| m.detect_with_top(audio, &candidates, 3, lid::Mode::Fast))
-                    .unwrap_or((None, Vec::new()));
-                select_auto_language(&candidates, self.last_language.as_deref(), detected, &top)
-            }
+            let detector = self.detector(dir)?;
+            detector
+                .only()
+                .map_or_else(|| detector.choose(audio), str::to_owned)
         } else {
             requested.to_owned()
         };
-        let pack =
-            matching(&language, |p| available.iter().any(|a| a.id == p.id)).ok_or(missing)?;
-        if self.resident.as_ref().is_none_or(|(id, _)| *id != pack.id) {
-            self.resident = None;
-            let mut models =
-                Models::load_file(pack.path(dir), vad).map_err(|_| "Cannot load TinyASR pack")?;
-            models.set_threads(threads);
-            self.resident = Some((&pack.id, models));
-        }
-        let (_, models) = self.resident.as_ref().ok_or(missing)?;
-        let mut tr =
-            Transcription::new(models, &language, 2).map_err(|_| "Unsupported TinyASR language")?;
+        let models = self.load(dir, &language)?.models;
+        let mut tr = Transcription::new(&models, &language, BEAM)
+            .map_err(|_| "Unsupported TinyASR language")?;
         let phrases = context_phrases(settings, &language);
         if !phrases.is_empty() {
             tr.set_context_phrases(
@@ -182,6 +272,13 @@ impl TinyAsrEngine {
     }
 }
 
+pub(super) fn append_word(text: &mut String, word: &tinyasr::Word) {
+    if !text.is_empty() && !word.join && !text.ends_with('\n') && !word.text.starts_with('\n') {
+        text.push(' ');
+    }
+    text.push_str(&word.text);
+}
+
 fn collect_and_commit(
     last_language: &mut Option<String>,
     closed: bool,
@@ -191,12 +288,7 @@ fn collect_and_commit(
     mut step: impl FnMut(Option<&[f32]>, &mut dyn FnMut(tinyasr::Word)),
 ) -> Result<(String, String), &'static str> {
     let mut text = String::new();
-    let mut append = |word: tinyasr::Word| {
-        if !text.is_empty() && !word.join && !text.ends_with('\n') && !word.text.starts_with('\n') {
-            text.push(' ');
-        }
-        text.push_str(&word.text);
-    };
+    let mut append = |word: tinyasr::Word| append_word(&mut text, &word);
     for chunk in audio.chunks(16000) {
         if closed || cancel.is_cancelled() {
             return Err("Transcription cancelled");
@@ -416,6 +508,24 @@ mod tests {
             Ok(("Hello.".into(), "en".into()))
         );
         assert_eq!(engine.last_language.as_deref(), Some("en"));
+    }
+    #[test]
+    fn unloading_ends_live_sessions_but_not_the_ones_after_it() {
+        let mut engine = TinyAsrEngine::default();
+        let before = engine.revoked.clone();
+        engine.unload();
+        assert!(before.load(Ordering::SeqCst));
+        assert!(!engine.revoked.load(Ordering::SeqCst));
+        engine.shutdown();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            engine.load(dir.path(), "en").err(),
+            Some("Transcription cancelled")
+        );
+        assert_eq!(
+            engine.detector(dir.path()).err(),
+            Some("Transcription cancelled")
+        );
     }
     #[test]
     fn missing_pack_never_populates_cache() {

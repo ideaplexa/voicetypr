@@ -163,6 +163,15 @@ impl EngineStreamCapabilities {
         supports_endpointing: true,
         final_only: false,
     };
+    /// A streaming session beside the recording: frozen sentences are committed,
+    /// the sentence it still re-decodes is tentative.
+    pub const TINYASR: Self = Self {
+        supports_streaming: true,
+        supports_committed_prefix: true,
+        supports_tentative_tail: true,
+        supports_endpointing: false,
+        final_only: false,
+    };
     /// Protocol support. A specific peer must also advertise it over pinned TLS.
     pub const REMOTE: Self = Self {
         supports_streaming: true,
@@ -181,7 +190,8 @@ impl EngineStreamCapabilities {
             ProviderEngine::Whisper => Self::WHISPER,
             // The sidecar on macOS, ONNX decode-ahead on Windows (same shape).
             ProviderEngine::Parakeet if os == "macos" || os == "windows" => Self::PARAKEET,
-            ProviderEngine::TinyAsr | ProviderEngine::Parakeet => Self::FINAL_ONLY,
+            ProviderEngine::Parakeet => Self::FINAL_ONLY,
+            ProviderEngine::TinyAsr => Self::TINYASR,
             // Soniox realtime streaming is result-authoritative (plan 043b): the WS
             // final is the pasted text; REST-on-WAV runs only as fallback.
             ProviderEngine::Soniox => Self::SONIOX,

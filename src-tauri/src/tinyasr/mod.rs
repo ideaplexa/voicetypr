@@ -2,6 +2,7 @@
 //! installed languages, so changing packs never rewrites the user's model.
 pub mod catalog;
 pub mod engine;
+pub(crate) mod live;
 pub mod manager;
 
 #[cfg(test)]
