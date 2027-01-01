@@ -1,6 +1,6 @@
 ## 2.1.2
 
-* **We can now reply to your problem reports.** The report form under Help & feedback asks for your email address, so we can write back with a fix or a question.
+* **We can now reply to your problem reports.** The report form under Help & feedback and the crash report window now ask for your email address, so we can write back with a fix or a question.
 * **Sent us a report before? We had no way to reply.** If Parakeet V3 wouldn't download on Windows, that was fixed in 2.1.1. If something else is still wrong, please send the report again with your email.
 
 ## 2.1.1
