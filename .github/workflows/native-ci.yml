@@ -142,7 +142,7 @@ jobs:
     env:
       # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
       CARGO_TARGET_DIR: D:\b\app
-      VULKAN_RUNTIME_VERSION: 1.3.296.0
+      VULKAN_RUNTIME_VERSION: 1.4.328.1
     steps:
       - uses: actions/checkout@v5
         with:
@@ -185,9 +185,9 @@ jobs:
             sidecar/whisper-vulkan -> ../../../../../b/vulkan
 
       - name: Install Vulkan SDK
-        uses: jakoch/install-vulkan-sdk-action@d17de7e2f5e50efb5d2123efed18497d3c58c533  # v1.7.0
+        uses: jakoch/install-vulkan-sdk-action@7fe84289ddbf750f7eff9f8e4588e600e1dd06c8  # v1.8.1
         with:
-          vulkan_version: 1.3.296.0
+          vulkan_version: 1.4.328.1
           install_runtime: true
           cache: true
 
