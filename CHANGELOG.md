@@ -1,3 +1,8 @@
+## 2.1.2
+
+* **We can now reply to your problem reports.** The report form under Help & feedback asks for your email address, so we can write back with a fix or a question.
+* **Sent us a report before? We had no way to reply.** If Parakeet V3 wouldn't download on Windows, that was fixed in 2.1.1. If something else is still wrong, please send the report again with your email.
+
 ## 2.1.1
 
 * **Fixed Parakeet V3 downloads on Windows.** Parakeet V3 on Windows now downloads from Voicetypr's own Hugging Face mirror (`ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8-voicetypr`), fixing HTTP 404 download failures caused by an upstream mirror history rewrite. Existing Windows Parakeet V3 installations continue working and can update safely.
