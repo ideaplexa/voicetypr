@@ -177,7 +177,11 @@ struct TranscriptionResponse: Encodable {
     let language: String?
     let duration: Float?
 
-    init(text: String, segments: [Segment] = [], language: String? = nil, duration: Float? = nil) {
+    let capped_windows: Int?
+
+    init(text: String, segments: [Segment] = [], language: String? = nil, duration: Float? = nil,
+         cappedWindows: Int? = nil) {
+        self.capped_windows = cappedWindows
         self.text = text
         self.segments = segments
         self.language = language
@@ -2094,7 +2098,12 @@ struct ParakeetSidecar {
                         let language = json["language"] as? String
                         let translateToEnglish = json["translate_to_english"] as? Bool ?? false
                         let customVocabulary = decodeCustomVocabulary(from: data)
-                        await transcribeFile(audioPath, language: language, translateToEnglish: translateToEnglish, customVocabulary: customVocabulary, lowSpeechProbability: json["low_speech_probability"] as? Bool ?? false, encoder: encoder)
+                        await transcribeFile(
+                            audioPath, language: language, translateToEnglish: translateToEnglish,
+                            customVocabulary: customVocabulary,
+                            lowSpeechProbability: json["low_speech_probability"] as? Bool ?? false,
+                            transcriptMode: CohereDecodePolicy.mode(for: json), encoder: encoder
+                        )
                     } else {
                         sendError("missing_audio_path", message: "audio_path is required", encoder: encoder)
                     }
@@ -2658,6 +2667,7 @@ struct ParakeetSidecar {
         translateToEnglish: Bool = false,
         customVocabulary: [IncomingVocabularyTerm] = [],
         lowSpeechProbability: Bool = false,
+        transcriptMode: CohereAsrConfig.TranscriptMode = .verbatim,
         encoder: JSONEncoder
     ) async {
         guard isModelLoaded, let selectedModel = loadedModel else {
@@ -2682,6 +2692,7 @@ struct ParakeetSidecar {
             let finalText: String
             let duration: Float
             let transcriptLanguage: String?
+            var cappedWindows: Int?
             // Sentence-sized timed segments (TDT only); empty means "no timing".
             var segments: [Segment] = []
             switch selectedModel {
@@ -2733,12 +2744,15 @@ struct ParakeetSidecar {
                             audio: samples,
                             models: models,
                             language: cohereLanguage,
-                            chunking: cohereLanguage == nil ? .pauseAligned() : .automatic
+                            transcriptMode: transcriptMode,
+                            chunking: cohereLanguage == nil ? .pauseAligned() : .automatic,
+                            maxConcurrency: CohereDecodePolicy.concurrency(samples: samples.count)
                         )
                     }
                 }
                 finalText = result.text
                 duration = Float(samples.count) / 16_000
+                cappedWindows = result.cappedWindows
                 transcriptLanguage = cohereLanguage?.rawValue
             }
 
@@ -2750,7 +2764,8 @@ struct ParakeetSidecar {
                     text: finalText,
                     segments: segments,
                     language: transcriptLanguage,
-                    duration: duration
+                    duration: duration,
+                    cappedWindows: cappedWindows
                 ),
                 encoder: encoder
             )

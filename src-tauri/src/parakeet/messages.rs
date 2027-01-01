@@ -54,6 +54,8 @@ pub enum ParakeetCommand {
         translate_to_english: bool,
         low_speech_probability: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        clean_mode: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         custom_vocabulary: Option<Vec<ParakeetVocabularyTerm>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         personal_vocabulary: Option<Vec<ParakeetVocabularyTerm>>,
@@ -425,6 +427,7 @@ mod tests {
             language: Some("en".to_string()),
             translate_to_english: false,
             low_speech_probability: true,
+            clean_mode: None,
             personal_vocabulary: None,
             custom_vocabulary: Some(vec![
                 ParakeetVocabularyTerm {
@@ -454,6 +457,7 @@ mod tests {
             language: None,
             translate_to_english: false,
             low_speech_probability: false,
+            clean_mode: None,
             personal_vocabulary: None,
             custom_vocabulary: None,
         };
@@ -630,6 +634,7 @@ mod tests {
                 language: None,
                 translate_to_english: false,
                 low_speech_probability: false,
+                clean_mode: None,
                 personal_vocabulary: None,
                 custom_vocabulary: None,
             }

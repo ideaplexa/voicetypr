@@ -48,11 +48,41 @@ enum CohereStoreHarness {
         try recoveryPreservesAllBackupsWhenNoneVerify(root: root)
         try rogueNewerBundleIsRejectedWithoutDeletion(root: root)
         try await stagedRogueBundleIsRejectedWithoutDeletion(root: root)
+        try decodePolicy()
         try shippedPinsNameTheirExplicitDecoder()
         try shippedNanoPinsMatchTheHotfixManifest()
         try shippedFull8bitPinMatchesManifest()
         try dualManifestAcceptsLegacyGeneration(root: root)
         try deleteRemovesGenerationsAndArtifacts(root: root)
+    }
+
+    private static func decodePolicy() throws {
+        let window = 35 * 16_000
+        let threshold: UInt64 = 16 * 1024 * 1024 * 1024
+        for (samples, memory, expected) in [
+            (window, threshold, 1), (window + 1, threshold - 1, 1),
+            (window + 1, threshold, 2), (window * 3, threshold / 2, 1),
+            (window * 3, threshold * 2, 2),
+        ] {
+            try require(
+                CohereDecodePolicy.concurrency(samples: samples, physicalMemory: memory) == expected,
+                "unexpected Cohere window concurrency"
+            )
+        }
+        for model in CohereLocalModel.allCases {
+            for (command, token) in [
+                ([String: Bool](), CohereAsrConfig.SpecialTokens.verbatim),
+                (["clean_mode": false], CohereAsrConfig.SpecialTokens.verbatim),
+                (["clean_mode": true], CohereAsrConfig.SpecialTokens.clean),
+            ] {
+                let mode = CohereDecodePolicy.mode(for: command)
+                let prompt = try model.fluidModel.promptSequence(language: .english, mode: mode)
+                try require(prompt.contains(token), "wrong Cohere transcript mode")
+            }
+        }
+        let response = TranscriptionResponse(text: "", cappedWindows: 2)
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(response)) as? [String: Any]
+        try require(json?["capped_windows"] as? Int == 2, "capped window count missing")
     }
 
     /// A non-forced load must report a mismatch without deleting the user's files.

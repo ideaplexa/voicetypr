@@ -9,6 +9,21 @@ use super::ParakeetManager;
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 impl ParakeetCommand {
+    /// Only desktop dictation has the user's writing preferences. File/CLI
+    /// and peer requests must not inherit the host's filler setting.
+    pub(super) fn with_cohere_mode(
+        mut self,
+        kind: ParakeetModelKind,
+        take_generation: Option<u64>,
+        remove_fillers: impl FnOnce() -> bool,
+    ) -> Self {
+        if let Self::Transcribe { clean_mode, .. } = &mut self {
+            *clean_mode =
+                (kind.is_cohere() && take_generation.is_some() && remove_fillers()).then_some(true);
+        }
+        self
+    }
+
     /// FluidAudio #909 retries blank windows with perturbed audio. The wire
     /// flag controls retries only, including for a speculative first pass.
     pub(crate) fn without_blank_recovery(mut self) -> Self {
@@ -47,6 +62,7 @@ impl ParakeetManager {
             language,
             translate_to_english: translate,
             low_speech_probability: false,
+            clean_mode: None,
             custom_vocabulary,
             personal_vocabulary,
         }
@@ -110,6 +126,18 @@ fn transcribe_uses_the_loaded_model_and_its_vocabulary_protocol() {
         );
         assert_eq!(json["type"], "transcribe");
         assert_eq!(json["low_speech_probability"], false);
+        assert!(json.get("clean_mode").is_none());
+        for (take, fillers) in [(Some(1), true), (Some(1), false), (None, true)] {
+            let configured = command
+                .clone()
+                .with_cohere_mode(definition.kind, take, || fillers);
+            let wire = serde_json::to_value(configured).unwrap();
+            let clean = definition.id.starts_with("cohere-") && take.is_some() && fillers;
+            assert_eq!(
+                wire.get("clean_mode").map(|v| v.as_bool().unwrap()),
+                clean.then_some(true)
+            );
+        }
         let speculative = serde_json::to_value(command.without_blank_recovery()).unwrap();
         assert_eq!(speculative["low_speech_probability"], true);
         assert_eq!(json["model_id"], definition.id);

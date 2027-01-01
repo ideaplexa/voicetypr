@@ -350,6 +350,7 @@ done
             language: Some("en".to_string()),
             translate_to_english: false,
             low_speech_probability: false,
+            clean_mode: None,
             personal_vocabulary: None,
             custom_vocabulary: None,
         }

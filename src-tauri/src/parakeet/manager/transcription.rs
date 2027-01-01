@@ -92,7 +92,10 @@ impl ParakeetManager {
                     .unwrap_or(false);
             let make_command = |language, translate, terms| {
                 let command =
-                    Self::transcribe_command(definition, &audio_path, language, translate, terms);
+                    Self::transcribe_command(definition, &audio_path, language, translate, terms)
+                        .with_cohere_mode(definition.kind, options.take_generation, || {
+                            crate::commands::settings::read_transcript_remove_fillers(app)
+                        });
                 if low {
                     command.without_blank_recovery()
                 } else {
