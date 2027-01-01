@@ -187,6 +187,7 @@ async fn silence_discard_clears_tinyasr_live_final_entry() {
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
     context.config_mut().app.windows.clear();
     let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::new().build())
         .manage(AppState::new())
         .manage(RecorderState(std::sync::Mutex::new(AudioRecorder::new())))
         .build(context)
