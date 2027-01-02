@@ -14,12 +14,14 @@ fn cloud_provider_supports_diarized_words(provider: crate::cloud_stt::CloudProvi
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn maybe_return_diarized_cloud_upload(
     app: &AppHandle,
     provider: crate::cloud_stt::CloudProvider,
     model_name: &str,
     audio_path: &Path,
     language: &str,
+    spoken_languages: &[String],
     transcription_job: &TranscriptionJob,
     cancellation: &CancellationToken,
 ) -> Result<Option<TranscriptionResult>, String> {
@@ -29,7 +31,13 @@ pub(super) async fn maybe_return_diarized_cloud_upload(
 
     let budget = watchdog_budget_for(audio_path, &TimeoutPolicy::Upload);
     let transcribe = async {
-        let transcribe = provider.transcribe_diarized(app, model_name, audio_path, Some(language));
+        let transcribe = provider.transcribe_diarized(
+            app,
+            model_name,
+            audio_path,
+            Some(language),
+            spoken_languages,
+        );
         match budget {
             Some(deadline) => tokio::time::timeout(deadline, transcribe)
                 .await

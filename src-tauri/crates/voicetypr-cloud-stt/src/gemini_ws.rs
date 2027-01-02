@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::{
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::common::{classify_status, samples_to_le_bytes, SttError};
-use super::gemini::{is_language_hint, sanitize_vocabulary, valid_model};
+use super::gemini::{language_hints, sanitize_vocabulary, valid_model};
 use super::pcm16::MonoPcmInput;
 use super::ws_audio::{Control, LeadingZeroHold};
 use super::ws_session::{self, AudioQueue, StreamHandle};
@@ -188,17 +188,7 @@ fn setup(config: &GeminiStreamConfig) -> Result<Message, SttError> {
     }
     let model = format!("models/{model}");
     let mut transcription = json!({ "mode": "VERBATIM" });
-    let mut languages: Vec<&str> = Vec::new();
-    for language in config.languages.iter().map(|language| language.trim()) {
-        if is_language_hint(language)
-            && !language.eq_ignore_ascii_case("auto")
-            && !languages
-                .iter()
-                .any(|kept| kept.eq_ignore_ascii_case(language))
-        {
-            languages.push(language);
-        }
-    }
+    let languages = language_hints(None, &config.languages);
     if !languages.is_empty() {
         transcription["languageCodes"] = json!(languages);
     }

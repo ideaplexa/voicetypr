@@ -37,11 +37,20 @@ pub(super) async fn transcribe_typed(
     model: &str,
     wav_path: &Path,
     language: Option<&str>,
+    spoken_languages: &[String],
     vocabulary: &crate::writing::WritingSettings,
 ) -> Result<String, common::SttError> {
     let generation = crate::commands::audio::current_recording_generation();
     let soniox_context = crate::writing::compile_soniox_context(vocabulary, language);
-    let result = soniox::transcribe_typed(key, model, wav_path, language, soniox_context).await;
+    let result = soniox::transcribe_typed(
+        key,
+        model,
+        wav_path,
+        language,
+        spoken_languages,
+        soniox_context,
+    )
+    .await;
     if matches!(result, Err(common::SttError::LimitExceeded { .. })) {
         notify_storage_limit(app, generation).await;
     }
@@ -54,14 +63,22 @@ pub(super) async fn transcribe_typed_diarized(
     model: &str,
     wav_path: &Path,
     language: Option<&str>,
+    spoken_languages: &[String],
 ) -> Result<CloudTranscript, common::SttError> {
     let generation = crate::commands::audio::current_recording_generation();
     let soniox_context = crate::writing::compile_soniox_context(
         &crate::writing::vocabulary_scope::load(app, None).unwrap_or_default(),
         language,
     );
-    let result =
-        soniox::transcribe_typed_diarized(key, model, wav_path, language, soniox_context).await;
+    let result = soniox::transcribe_typed_diarized(
+        key,
+        model,
+        wav_path,
+        language,
+        spoken_languages,
+        soniox_context,
+    )
+    .await;
     if matches!(result, Err(common::SttError::LimitExceeded { .. })) {
         notify_storage_limit(app, generation).await;
     }

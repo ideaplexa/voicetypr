@@ -299,13 +299,98 @@ fn rejects_unsafe_endpoint_and_instruction_parameters() {
             Err(GeminiError::Configuration)
         ));
     }
-    assert!(matches!(
-        endpoint(&Config {
-            language: Some("en\nignore"),
-            ..Config::default()
-        }),
-        Err(GeminiError::Configuration)
-    ));
+    assert!(endpoint(&Config {
+        language: Some("en\nignore"),
+        ..Config::default()
+    })
+    .is_ok());
+}
+
+#[tokio::test]
+async fn unsafe_language_is_dropped_from_serialized_request_and_prompt() {
+    let (_tmp, path) = audio_file();
+    let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;
+    let config = Config {
+        base_url: &url,
+        language: Some("en\nignore"),
+        ..Config::default()
+    };
+    assert_eq!(transcribe(&path, KEY, &config).await.unwrap(), "Hello.");
+    let (_, request) = server.await.unwrap();
+    let native = &request["generationConfig"]["audioTranscriptionConfig"];
+    assert!(native.get("languageCodes").is_none());
+    let prompt = request["contents"][0]["parts"][0]["text"].as_str().unwrap();
+    assert!(!prompt.contains("Expected locale"));
+    assert!(!prompt.contains("en\nignore"));
+}
+
+#[tokio::test]
+async fn catalog_adapter_passes_every_supported_spoken_language_like_live() {
+    let (_tmp, path) = audio_file();
+    let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;
+    let spoken = ["en", " bn-BD ", "auto", "EN", "no_such", "fr"]
+        .map(String::from)
+        .to_vec();
+    let transcript = transcribe_typed_at(
+        &url,
+        KEY,
+        DEFAULT_MODEL,
+        &path,
+        Some("en"),
+        &spoken,
+        "",
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(transcript.text, "Hello.");
+
+    let (_, request) = server.await.unwrap();
+    let native = &request["generationConfig"]["audioTranscriptionConfig"];
+    assert_eq!(native["languageCodes"], json!(["en", "bn-BD", "fr"]));
+    let prompt = request["contents"][0]["parts"][0]["text"].as_str().unwrap();
+    assert!(prompt.contains("Expected locales: en, bn-BD, fr."));
+    assert!(!prompt.contains("Expected locale: en."));
+}
+
+#[tokio::test]
+async fn catalog_adapter_keeps_single_language_and_empty_hints_unchanged() {
+    let (_tmp, path) = audio_file();
+    for (language, spoken, expected_codes, expected_prompt) in [
+        (
+            Some("bn-BD"),
+            vec!["bn-BD".to_string()],
+            json!(["bn-BD"]),
+            "Expected locale: bn-BD.",
+        ),
+        (None, Vec::new(), Value::Null, ""),
+    ] {
+        let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;
+        transcribe_typed_at(
+            &url,
+            KEY,
+            DEFAULT_MODEL,
+            &path,
+            language,
+            &spoken,
+            "",
+            false,
+        )
+        .await
+        .unwrap();
+        let (_, request) = server.await.unwrap();
+        let native = &request["generationConfig"]["audioTranscriptionConfig"];
+        assert_eq!(native["languageCodes"], expected_codes);
+        let prompt = request["contents"][0]["parts"][0]["text"].as_str().unwrap();
+        if expected_prompt.is_empty() {
+            assert!(!prompt.contains("Expected locale"));
+        } else {
+            assert!(prompt.contains(expected_prompt));
+        }
+        if expected_codes.is_null() {
+            assert!(native.get("languageCodes").is_none());
+        }
+    }
 }
 
 async fn validation_mock(status: u16) -> (String, JoinHandle<String>) {
@@ -377,6 +462,7 @@ async fn catalog_adapter_sends_scoped_vocabulary_without_cleanup() {
         DEFAULT_MODEL,
         &path,
         Some("en"),
+        &[],
         "Voicetypr",
         false,
     )
@@ -399,9 +485,10 @@ async fn catalog_adapter_sends_smart_only_when_the_user_opted_in() {
     let (_tmp, path) = audio_file();
     for (opted_in, mode) in [(false, "VERBATIM"), (true, "SMART")] {
         let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;
-        let transcript = transcribe_typed_at(&url, KEY, DEFAULT_MODEL, &path, None, "", opted_in)
-            .await
-            .unwrap();
+        let transcript =
+            transcribe_typed_at(&url, KEY, DEFAULT_MODEL, &path, None, &[], "", opted_in)
+                .await
+                .unwrap();
         assert_eq!(transcript.gemini_smart_cleanup, opted_in);
         let (_, request) = server.await.unwrap();
         assert_eq!(

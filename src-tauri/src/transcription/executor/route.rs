@@ -314,7 +314,17 @@ pub(super) async fn route_engine(
             );
             let attempt = execute_cloud_attempt(*provider, model_name,
                 || provider.selected_model(app).id,
-                |model| provider.transcribe_typed(app, &key, model, input_path, language, &vocabulary),
+                |model| {
+                    provider.transcribe_typed(
+                        app,
+                        &key,
+                        model,
+                        input_path,
+                        language,
+                        &request.spoken_languages,
+                        &vocabulary,
+                    )
+                },
             );
             let sent = Instant::now();
             let outcome = if matches!(request.queue_wait, QueueWait::Take(_) | QueueWait::FileDialog) {

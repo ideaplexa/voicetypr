@@ -302,6 +302,22 @@ fn gemini_stream_uses_capture_format_and_keeps_live_model_out_of_rest() {
     assert!(!eligible(&config, true));
 }
 
+#[test]
+fn soniox_stream_config_carries_all_declared_languages() {
+    let mut config = muse_recording_config();
+    config.current_engine = "soniox".into();
+    config.current_model = "stt-async-v6".into();
+    config.spoken_languages = vec!["en".into(), "bn".into(), "auto".into(), "EN".into()];
+    let languages = declared_languages(Some("en"), &config.spoken_languages);
+    assert_eq!(languages, ["en", "bn"]);
+    let stream = soniox_stream_config(String::new(), 16_000, 1, &languages, None);
+    assert_eq!(stream.language_hints, ["en", "bn"]);
+    assert_eq!((stream.sample_rate, stream.channels), (16_000, 1));
+
+    assert_eq!(declared_languages(Some("en"), &["en".into()]), ["en"]);
+    assert!(declared_languages(Some("auto"), &[]).is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn gemini_final_or_upload_preserves_dispatch_and_cleanup_provenance() {
     use crate::cloud_stt::{common::SttError, CloudTranscript};

@@ -1,4 +1,4 @@
-use super::super::transcribe::{build_create_payload, parse_soniox_token};
+use super::super::payload::{build_create_payload, parse_soniox_token};
 use crate::{SonioxContext, SonioxContextField};
 
 #[test]
@@ -6,7 +6,7 @@ fn create_payload_includes_language_and_structured_context() {
     let payload = build_create_payload(
         "stt-async-v6",
         "file_123",
-        Some(" en "),
+        &[" en ".to_string()],
         Some(SonioxContext {
             general: vec![SonioxContextField {
                 key: "domain".to_string(),
@@ -41,7 +41,7 @@ fn create_payload_omits_empty_optional_fields() {
     let payload = build_create_payload(
         "stt-async-v6",
         "file_123",
-        Some(" "),
+        &[" ".to_string()],
         Some(SonioxContext {
             general: Vec::new(),
             terms: Vec::new(),
@@ -57,9 +57,9 @@ fn create_payload_omits_empty_optional_fields() {
 
 #[test]
 fn build_create_payload_diarize_flag_sets_field() {
-    let payload = build_create_payload("stt-async-v6", "fid", None, None, true);
+    let payload = build_create_payload("stt-async-v6", "fid", &[], None, true);
     assert_eq!(payload["enable_speaker_diarization"].as_bool(), Some(true));
-    let payload_no_diarize = build_create_payload("stt-async-v6", "fid", None, None, false);
+    let payload_no_diarize = build_create_payload("stt-async-v6", "fid", &[], None, false);
     assert!(payload_no_diarize
         .get("enable_speaker_diarization")
         .is_none());
@@ -67,8 +67,51 @@ fn build_create_payload_diarize_flag_sets_field() {
 
 #[test]
 fn create_payload_uses_selected_model() {
-    let payload = build_create_payload("custom-model", "fid", None, None, false);
+    let payload = build_create_payload("custom-model", "fid", &[], None, false);
     assert_eq!(payload["model"].as_str(), Some("custom-model"));
+}
+
+#[test]
+fn language_hints_keep_primary_first_and_strip_region_tags() {
+    let spoken = [
+        "en".to_string(),
+        "zh-CN".to_string(),
+        "pt_BR".to_string(),
+        "auto".to_string(),
+        "xx".to_string(),
+        "fr".to_string(),
+    ];
+    assert_eq!(
+        crate::soniox::language_hints(Some("de"), &spoken),
+        ["de", "en", "zh", "pt", "fr"]
+    );
+    assert_eq!(
+        crate::soniox::language_hints(Some("auto"), &spoken),
+        ["en", "zh", "pt", "fr"]
+    );
+    assert_eq!(
+        crate::soniox::language_hints(None, &spoken),
+        ["en", "zh", "pt", "fr"]
+    );
+}
+
+#[test]
+fn create_payload_includes_all_supported_language_hints_deduped() {
+    let payload = build_create_payload(
+        "stt-async-v6",
+        "fid",
+        &[
+            "EN".to_string(),
+            "bn".to_string(),
+            "auto".to_string(),
+            "en-US".to_string(),
+            "bn".to_string(),
+            "xx".to_string(),
+        ],
+        None,
+        false,
+    );
+    assert_eq!(payload["language_hints"], serde_json::json!(["en", "bn"]));
 }
 #[test]
 fn parse_soniox_token_with_speaker_produces_speaker_id() {
