@@ -1,7 +1,12 @@
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import { Button } from "@/components/settings/SettingsButton";
 import { Badge } from "@/components/ui/badge";
-import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
-import { Radio } from "@base-ui/react/radio";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -12,9 +17,11 @@ import {
 import { getCloudProviderByModel, resolveCloudModelLabel } from "@/lib/cloudProviders";
 import { getModelDisplayName } from "@/lib/model-display";
 import { cn } from "@/lib/utils";
-import { type ModelInfo, isCloudModel } from "@/types";
+import { type CloudModelInfo, type ModelInfo, type SpeechModelEngine, isCloudModel } from "@/types";
+import { Ellipsis } from "lucide-react";
 import type { ReactNode } from "react";
-import { cloudCapabilityLabel } from "./cloudCapabilities";
+import cloudDelivery from "./cloudDelivery.json";
+import { DeliveryFact, SourceFacts, SourceRadio, SourceRow, SourceRowButton } from "./SourceRow";
 
 export interface CloudModelCardProps {
   name: string;
@@ -31,7 +38,23 @@ export interface CloudModelCardProps {
   blocked?: boolean;
 }
 
-/** One cloud provider row: brand, real model, honest live/file delivery, and its key controls. */
+/** Whether this provider has a saved key. */
+export function isConnectedProvider(model: ModelInfo): model is CloudModelInfo {
+  return isCloudModel(model) && !!model.downloaded && !model.requires_setup;
+}
+
+// A Rust test holds cloudDelivery.json to the resolver in provider_capabilities/resolve.rs.
+const deliveryOf = (engine: SpeechModelEngine) =>
+  (cloudDelivery as Partial<Record<SpeechModelEngine, string>>)[engine] ?? "after_you_stop";
+
+/** What the delivery alone does not say: AssemblyAI's languages, Muse's whole sentences. */
+function deliveryNote(engine: SpeechModelEngine): string | undefined {
+  if (engine === "assemblyai") return "In 32 languages";
+  if (deliveryOf(engine) === "live_turns") return "A sentence at a time";
+  return undefined;
+}
+
+/** One cloud provider: brand, delivery, and once it has a key, its model, use, and key menu. */
 export function CloudModelCard({
   name,
   model,
@@ -45,8 +68,8 @@ export function CloudModelCard({
 }: CloudModelCardProps) {
   if (!isCloudModel(model)) return null;
   const provider = getCloudProviderByModel(name) ?? getCloudProviderByModel(model.engine);
-  const ready = !!model.downloaded && !model.requires_setup;
-  const selected = ready && currentModel === name && !activeRemoteServer;
+  const connected = isConnectedProvider(model);
+  const selected = connected && currentModel === name && !activeRemoteServer;
   const availableModels = model.available_models ?? [];
   const selectedModelId =
     (model.underlying_model &&
@@ -60,96 +83,101 @@ export function CloudModelCard({
     name;
   const providerName = provider?.displayName || provider?.providerName || name;
   const hasChoices = availableModels.length > 1;
+  const note = deliveryNote(model.engine);
 
   return (
-    <div data-provider={name} className={cn(selected && "bg-sage-bg")}>
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-        <ProviderBrandIcon providerId={name} size={7} className="shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2">
-            <p className="truncate text-[13.5px] font-medium leading-[normal] text-foreground">
-              {providerName}
-            </p>
+    <div data-provider={name} className={cn(selected && "bg-sage-bg/45")}>
+      <SourceRow
+        tile={<ProviderBrandIcon providerId={name} className="shrink-0" />}
+        name={
+          <>
+            {providerName}
             {model.recommended ? (
-              <Badge variant="secondary" className="bg-sage-bg text-sage">
+              <Badge variant="secondary" className="ml-2 align-middle text-muted-foreground">
                 Recommended
               </Badge>
             ) : null}
-          </div>
-          <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
-            {hasChoices ? cloudCapabilityLabel(model.engine) : `${modelDisplayName} · ${cloudCapabilityLabel(model.engine)}`}
-            {ready ? "" : " · Needs a key"}
-          </p>
-        </div>
-        {hasChoices ? (
-          <Select
-            items={availableModels.map((option) => ({
-              value: option.id,
-              label: option.display_name,
-            }))}
-            value={selectedModelId}
-            disabled={blocked}
-            onValueChange={(modelId) => {
-              if (modelId != null) void onModelChange(name, modelId);
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-[216px]"
-              aria-label={`${providerName} transcription model`}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {availableModels.map((option) => (
-                <SelectItem key={option.id} value={option.id}>
-                  {option.display_name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-        {ready ? (
-          <Radio.Root
-            value={name}
-            disabled={blocked}
-            aria-label={`Use ${providerName}`}
-            className={cn(
-              "flex h-7 shrink-0 cursor-pointer data-disabled:cursor-default data-disabled:opacity-50 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-              selected
-                ? "border-sage bg-sage-bg text-sage"
-                : "border-border text-muted-foreground hover:border-foreground/30 hover:text-foreground",
-            )}
-          >
-            {selected ? (
-              <>
-                <span className="size-1.5 rounded-full bg-sage" aria-hidden />
-                In use
-              </>
-            ) : (
-              "Use"
-            )}
-          </Radio.Root>
-        ) : null}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={blocked}
-          onClick={() => openCloudModal(name, ready ? "update" : "connect")}
-        >
-          {ready ? "Replace key" : "Add key"}
-        </Button>
-        {ready ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-muted-foreground"
-            onClick={() => onDisconnect(name)}
-          >
-            Remove key
-          </Button>
-        ) : null}
-      </div>
+          </>
+        }
+        facts={
+          <SourceFacts>
+            <DeliveryFact
+              delivery={deliveryOf(model.engine) === "after_you_stop" ? "Batch" : "Realtime"}
+            />
+            {note ? <span>{note}</span> : null}
+            {connected && !hasChoices ? <span className="truncate">{modelDisplayName}</span> : null}
+          </SourceFacts>
+        }
+        action={
+          connected ? (
+            <>
+              {hasChoices ? (
+                <Select
+                  items={availableModels.map((option) => ({
+                    value: option.id,
+                    label: option.display_name,
+                  }))}
+                  value={selectedModelId}
+                  disabled={blocked}
+                  onValueChange={(modelId) => {
+                    if (modelId != null) void onModelChange(name, modelId);
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="w-[216px] rounded-[8px] text-xs data-[size=sm]:h-7"
+                    aria-label={`${providerName} transcription model`}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {availableModels.map((option) => (
+                      <SelectItem key={option.id} value={option.id}>
+                        {option.display_name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
+              <span className={cn("flex", blocked && "opacity-50")}>
+                <SourceRadio
+                  value={name}
+                  label={`Use ${providerName}`}
+                  state={selected ? "in-use" : "use"}
+                />
+              </span>
+            </>
+          ) : (
+            <SourceRowButton disabled={blocked} onClick={() => openCloudModal(name, "connect")}>
+              Add key
+            </SourceRowButton>
+          )
+        }
+        menu={
+          connected ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7"
+                    aria-label={`${providerName} options`}
+                  />
+                }
+              >
+                <Ellipsis className="size-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem disabled={blocked} onClick={() => openCloudModal(name, "update")}>
+                  Replace key
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onDisconnect(name)}>Remove key</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null
+        }
+      />
       {footer}
     </div>
   );

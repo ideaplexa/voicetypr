@@ -1,7 +1,7 @@
 import { ApiKeyModal } from "@/components/ApiKeyModal";
 import { SonioxStorageCard } from "@/components/SonioxStorageCard";
 import { RadioGroup } from "@base-ui/react/radio-group";
-import { CloudModelCard } from "./CloudModelCard";
+import { CloudModelCard, isConnectedProvider } from "./CloudModelCard";
 import type { CloudProvidersApi } from "./useCloudProviders";
 import type { ModelEntry } from "./types";
 
@@ -22,7 +22,7 @@ interface CloudProvidersPanelProps extends CloudCardBindings {
   blocked?: string;
 }
 
-/** The Cloud tab: every provider with its real brand, model, and honest delivery. */
+/** The Cloud tab: providers with a saved key first, then the ones still to add. */
 export function CloudProvidersPanel({
   providers,
   value,
@@ -30,15 +30,20 @@ export function CloudProvidersPanel({
   blocked,
   ...bindings
 }: CloudProvidersPanelProps) {
+  const groups = [
+    { title: "Connected", entries: providers.filter(([, model]) => isConnectedProvider(model)) },
+    {
+      title: "Add a provider",
+      entries: providers.filter(([, model]) => !isConnectedProvider(model)),
+    },
+  ].filter((group) => group.entries.length > 0);
+
   return (
     <section className="flex flex-col gap-3">
-      <header>
-        <h2 className="text-[15px] font-semibold text-foreground">Cloud providers</h2>
-        <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
-          Uses your own account. Your audio goes to the provider you pick, and your Dictionary words
-          may go with it to improve accuracy.
-        </p>
-      </header>
+      <p className="text-xs leading-[normal] text-muted-foreground">
+        Uses your own account. Audio goes to the provider you pick, and your Dictionary words may go
+        with it.
+      </p>
       {blocked ? (
         <p role="status" className="text-xs font-medium text-foreground">
           {blocked}
@@ -48,30 +53,40 @@ export function CloudProvidersPanel({
         aria-label="Cloud providers"
         value={value}
         onValueChange={onValueChange}
-        className="divide-y divide-border overflow-hidden rounded-[14px] border border-border bg-card"
+        disabled={Boolean(blocked)}
+        className="flex flex-col gap-5"
       >
-        {providers.map(([name, model]) => (
-          <CloudModelCard
-            key={name}
-            name={name}
-            model={model}
-            blocked={Boolean(blocked)}
-            currentModel={bindings.currentModel}
-            activeRemoteServer={bindings.activeRemoteServer}
-            onSelect={bindings.onSelect}
-            clearActiveRemote={bindings.clearActiveRemote}
-            openCloudModal={bindings.cloud.openCloudModal}
-            onDisconnect={bindings.cloud.handleCloudDisconnect}
-            onModelChange={bindings.cloud.handleCloudModelChange}
-            footer={
-              name === "soniox" && !blocked && model.downloaded && !model.requires_setup ? (
-                <SonioxStorageCard />
-              ) : undefined
-            }
-          />
+        {groups.map((group) => (
+          <div key={group.title} role="group" aria-label={group.title}>
+            <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {group.title}
+            </h3>
+            <div className="divide-y divide-border overflow-hidden rounded-[14px] border border-border bg-card">
+              {group.entries.map(([name, model]) => (
+                <CloudModelCard
+                  key={name}
+                  name={name}
+                  model={model}
+                  blocked={Boolean(blocked)}
+                  currentModel={bindings.currentModel}
+                  activeRemoteServer={bindings.activeRemoteServer}
+                  onSelect={bindings.onSelect}
+                  clearActiveRemote={bindings.clearActiveRemote}
+                  openCloudModal={bindings.cloud.openCloudModal}
+                  onDisconnect={bindings.cloud.handleCloudDisconnect}
+                  onModelChange={bindings.cloud.handleCloudModelChange}
+                  footer={
+                    name === "soniox" && !blocked && isConnectedProvider(model) ? (
+                      <SonioxStorageCard />
+                    ) : undefined
+                  }
+                />
+              ))}
+            </div>
+          </div>
         ))}
         {providers.length === 0 ? (
-          <p className="px-4 py-3 text-sm text-muted-foreground">No cloud providers available.</p>
+          <p className="text-sm text-muted-foreground">No cloud providers available.</p>
         ) : null}
       </RadioGroup>
     </section>

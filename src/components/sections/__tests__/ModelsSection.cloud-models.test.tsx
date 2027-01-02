@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { SourceFilter } from "../models/types";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -189,11 +189,11 @@ describe("Transcription source cards", () => {
     const user = userEvent.setup();
     const props = renderModels();
     expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Another computer" }));
     expect(screen.getByRole("button", { name: "Another computer" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByText("No other computers yet")).toBeInTheDocument();
-    expect(screen.queryByText("Soniox v6 · Realtime · Audio files")).not.toBeInTheDocument();
+    expect(screen.queryByText("Soniox v6")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "This Mac" }));
     expect(screen.getByRole("button", { name: "This Mac" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Cloud" }));
@@ -227,7 +227,8 @@ describe("Transcription source cards", () => {
     await user.keyboard("{ArrowDown}");
     expect(sonioxRadio).toHaveFocus();
     await waitFor(() => expect(props.onSelect).toHaveBeenCalledWith("soniox"));
-    expect(screen.getAllByRole("button", { name: "Replace key" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "OpenAI options" })).not.toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("button", { name: "Soniox options" })).not.toHaveAttribute("tabindex", "-1");
   });
 
   it("moves through downloaded local models while keeping Download independently focusable", async () => {
@@ -283,7 +284,7 @@ describe("Transcription source cards", () => {
     try {
       render(<ControlledSources currentModel="tiny" initialFilter="cloud" />);
       expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
+      expect(screen.getByText("Soniox v6")).toBeInTheDocument();
       expect(errorSpy.mock.calls.flat().some((arg) => typeof arg === "string" && arg.includes("Cannot update a component"))).toBe(false);
     } finally {
       errorSpy.mockRestore();
@@ -341,25 +342,44 @@ describe("Transcription source cards", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "This Mac" })).toHaveAttribute("aria-pressed", "true"));
   });
 
-  it("shows curated model labels and a picker only when a provider has choices", () => {
+  it("groups providers by saved key and hides the model picker until there is one", () => {
     renderModels({
       models: [
         ["openai", openai],
         ["soniox", soniox],
-        ["groq", groq],
+        ["groq", { ...groq, requires_setup: true }],
       ],
     });
-    expect(screen.getByText("GPT Transcribe · Batch · Audio files")).toBeInTheDocument();
-    expect(screen.getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
-    expect(
-      screen.getByRole("combobox", { name: "Groq transcription model" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("combobox", { name: "OpenAI transcription model" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("combobox", { name: "Soniox transcription model" }),
-    ).not.toBeInTheDocument();
+    const connected = screen.getByRole("group", { name: "Connected" });
+    const add = screen.getByRole("group", { name: "Add a provider" });
+    expect(within(connected).getByText("GPT Transcribe")).toBeInTheDocument();
+    expect(within(connected).getByText("Soniox v6")).toBeInTheDocument();
+    expect(within(connected).getByText("Batch")).toBeInTheDocument();
+    expect(within(connected).getByText("Realtime")).toBeInTheDocument();
+    expect(within(connected).queryByRole("button", { name: "Add key" })).not.toBeInTheDocument();
+    expect(within(add).getByRole("button", { name: "Add key" })).toBeInTheDocument();
+    expect(within(add).queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: /transcription model/ })).not.toBeInTheDocument();
+  });
+
+  it("offers a model picker only to a connected provider with choices", () => {
+    renderModels({ models: [["openai", openai], ["groq", groq]] });
+    expect(screen.getByRole("combobox", { name: "Groq transcription model" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "OpenAI transcription model" })).not.toBeInTheDocument();
+  });
+
+  it("replaces a key from the row menu by keyboard without switching the source", async () => {
+    const user = userEvent.setup();
+    const props = renderModels();
+    screen.getByRole("button", { name: "Soniox options" }).focus();
+    await user.keyboard("{Enter}");
+    const replace = await screen.findByRole("menuitem", { name: "Replace key" });
+    await waitFor(() => expect(replace).toHaveFocus());
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Remove key" })).toHaveFocus();
+    await user.keyboard("{ArrowUp}{Enter}");
+    expect(await screen.findByRole("button", { name: "Update API Key" })).toBeInTheDocument();
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it("selects a downloaded local model through its radio", async () => {
@@ -446,12 +466,17 @@ describe("Transcription source cards", () => {
     renderModels({ models: [["openai", openai]] });
     const removed = () => vi.mocked(invoke).mock.calls.some(([command]) => command === "keyring_delete");
 
-    await user.click(screen.getByRole("button", { name: "Remove key" }));
+    const remove = async () => {
+      await user.click(screen.getByRole("button", { name: "OpenAI options" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Remove key" }));
+    };
+
+    await remove();
     await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
     expect(removed()).toBe(false);
     expect(updateSettings).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "Remove key" }));
+    await remove();
     await waitFor(() =>
       expect(updateSettings).toHaveBeenCalledWith({ current_model: "", current_model_engine: "whisper" }),
     );

@@ -242,7 +242,7 @@ describe("gated controls", () => {
     expect(sharing).toHaveAttribute("aria-disabled", "true");
   });
 
-  it("disables cloud transcription keys and use, but not removing a key", () => {
+  it("disables cloud transcription keys and use, but not removing a key", async () => {
     render(
       <CloudProvidersPanel
         providers={[["soniox", { name: "soniox", engine: "soniox", kind: "cloud", downloaded: true, requires_setup: false } as never]]}
@@ -256,9 +256,10 @@ describe("gated controls", () => {
       />,
     );
     expect(screen.getByRole("status")).toHaveTextContent("Off in Local-only");
-    expect(screen.getByRole("button", { name: "Replace key" })).toBeDisabled();
     expect(screen.getByRole("radio")).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("button", { name: "Remove key" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Soniox options" }));
+    expect(await screen.findByRole("menuitem", { name: "Replace key" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: "Remove key" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("disables finding and adding other computers", () => {
