@@ -159,6 +159,12 @@ pub(crate) async fn transcribe_upload_audio(
         engine_selection.model_name(),
         &language,
     );
+    let spoken_languages = store
+        .get("spoken_languages")
+        .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+        .filter(|spoken| !spoken.is_empty())
+        .map(|spoken| crate::commands::settings::normalize_spoken_languages(spoken, &language))
+        .unwrap_or_else(|| vec![language.clone()]);
 
     log::info!(
         "[LANGUAGE] transcribe_audio_file using language: {}, transcription_task={}, translate: {}",
@@ -275,6 +281,7 @@ pub(crate) async fn transcribe_upload_audio(
                         model_name,
                         normalized_file.path(),
                         &language,
+                        &spoken_languages,
                         &transcription_job,
                         &cancellation,
                     );
@@ -321,6 +328,7 @@ pub(crate) async fn transcribe_upload_audio(
                     model: engine_selection.model_name().to_string(),
                 },
                 spoken_language: Some(language.clone()),
+                spoken_languages: spoken_languages.clone(),
                 task: transcription_job.task,
                 context: RequestContext {
                     local_vocabulary: match cli_options {

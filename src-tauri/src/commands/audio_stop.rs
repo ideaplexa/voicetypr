@@ -392,6 +392,7 @@ pub(crate) fn build_desktop_transcription_request(
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
     audio: TranscriptionAudio,
+    spoken_languages: &[String],
     generation: u64,
 ) -> Result<TranscriptionRequest, TranscriptionFailure> {
     let engine = ProviderEngine::from_engine_str(active.engine_name()).ok_or_else(|| {
@@ -416,6 +417,7 @@ pub(crate) fn build_desktop_transcription_request(
             model: active.model_name().to_string(),
         },
         spoken_language,
+        spoken_languages: spoken_languages.to_vec(),
         task: job.task,
         context: RequestContext::default(),
         timeout: TimeoutPolicy::Interactive,
@@ -475,7 +477,14 @@ pub(super) async fn recognize(
     }
     let primary = cloud_ws::resolve_or_upload(job, ws_text, async || {
         let audio = TranscriptionAudio::desktop(path.to_owned(), whisper_pcm.clone());
-        let request = build_desktop_transcription_request(app, engine, job, audio, generation)?;
+        let request = build_desktop_transcription_request(
+            app,
+            engine,
+            job,
+            audio,
+            &config.spoken_languages,
+            generation,
+        )?;
         transcribe_with_app(app, request)
             .await
             .map_err(desktop_failure_from_transcription_error)

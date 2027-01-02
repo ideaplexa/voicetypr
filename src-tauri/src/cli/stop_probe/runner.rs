@@ -207,6 +207,7 @@ async fn take(
         &active,
         &job,
         crate::transcription::request::TranscriptionAudio::desktop(normalized.path, normalized.pcm),
+        &[],
         generation,
     )
     .map_err(failed("transcription request"))?;

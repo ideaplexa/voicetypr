@@ -87,8 +87,10 @@ fn build_config_frame(config: &SonioxStreamConfig) -> String {
         "enable_endpoint_detection": true,
         "enable_language_identification": true,
     });
-    if !config.language_hints.is_empty() {
-        payload["language_hints"] = serde_json::json!(config.language_hints);
+    let language_hints =
+        crate::soniox::sanitize_language_hints(config.language_hints.iter().map(String::as_str));
+    if !language_hints.is_empty() {
+        payload["language_hints"] = serde_json::json!(language_hints);
     }
     if let Some(context) = &config.context {
         if let Ok(value) = serde_json::to_value(context) {
@@ -186,6 +188,30 @@ mod tests {
         let error = build_request("secret\r\ninjected").unwrap_err();
         assert!(matches!(error, SttError::Auth));
         assert!(!format!("{error:?}").contains("secret"));
+    }
+
+    #[test]
+    fn config_frame_filters_and_dedupes_language_hints() {
+        let config = SonioxStreamConfig {
+            api_key: "k".to_string(),
+            sample_rate: 16_000,
+            channels: 1,
+            language_hints: vec![
+                "EN".to_string(),
+                "bn".to_string(),
+                "auto".to_string(),
+                "en-US".to_string(),
+                "bn".to_string(),
+                "xx".to_string(),
+                "fr".to_string(),
+            ],
+            context: None,
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&build_config_frame(&config)).unwrap();
+        assert_eq!(
+            parsed["language_hints"],
+            serde_json::json!(["en", "bn", "fr"])
+        );
     }
 
     #[test]

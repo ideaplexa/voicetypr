@@ -48,6 +48,7 @@ pub(super) fn take_request(generation: u64) -> TranscriptionRequest {
             model: TURBO.into(),
         },
         spoken_language: Some("en".into()),
+        spoken_languages: Vec::new(),
         task: TranscriptionTask::Transcribe,
         context: RequestContext::default(),
         timeout: TimeoutPolicy::Interactive,

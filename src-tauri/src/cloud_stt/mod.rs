@@ -358,6 +358,7 @@ impl CloudProvider {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn transcribe_typed(
         self,
         app: &AppHandle,
@@ -365,6 +366,7 @@ impl CloudProvider {
         model: &str,
         audio_path: &Path,
         language: Option<&str>,
+        spoken_languages: &[String],
         vocabulary: &crate::writing::WritingSettings,
     ) -> Result<CloudTranscript, common::SttError> {
         ensure_cloud_allowed()?;
@@ -372,7 +374,13 @@ impl CloudProvider {
             Self::Soniox => {
                 let model = self.resolve_model_id(Some(model));
                 let result = Box::pin(soniox_app::transcribe_typed(
-                    app, api_key, model, audio_path, language, vocabulary,
+                    app,
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    spoken_languages,
+                    vocabulary,
                 ))
                 .await;
                 if result.is_ok() {
@@ -430,6 +438,7 @@ impl CloudProvider {
                     model,
                     audio_path,
                     language,
+                    spoken_languages,
                     &vocab,
                     crate::commands::settings::read_gemini_native_cleanup(app),
                 ))
@@ -466,11 +475,12 @@ impl CloudProvider {
         requested_model: &str,
         audio_path: &Path,
         language: Option<&str>,
+        spoken_languages: &[String],
     ) -> Result<CloudTranscript, String> {
         let key = crate::secure_store::secure_get(app, self.key_name())?
             .ok_or_else(|| format!("{} API key not set", self.display_name()))?;
         let model = self.execution_model_id(requested_model, || self.selected_model(app).id);
-        self.transcribe_typed_diarized(app, &key, model, audio_path, language)
+        self.transcribe_typed_diarized(app, &key, model, audio_path, language, spoken_languages)
             .await
             .map_err(|e| e.message(self.display_name()))
     }
@@ -482,6 +492,7 @@ impl CloudProvider {
         model: &'static str,
         audio_path: &Path,
         language: Option<&str>,
+        spoken_languages: &[String],
     ) -> Result<CloudTranscript, common::SttError> {
         ensure_cloud_allowed()?;
         match self {
@@ -497,7 +508,12 @@ impl CloudProvider {
             }
             Self::Soniox => {
                 Box::pin(soniox_app::transcribe_typed_diarized(
-                    app, api_key, model, audio_path, language,
+                    app,
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    spoken_languages,
                 ))
                 .await
             }
@@ -512,8 +528,16 @@ impl CloudProvider {
             }
             _ => {
                 let vocab = crate::writing::vocabulary_scope::load(app, None).unwrap_or_default();
-                Box::pin(self.transcribe_typed(app, api_key, model, audio_path, language, &vocab))
-                    .await
+                Box::pin(self.transcribe_typed(
+                    app,
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    spoken_languages,
+                    &vocab,
+                ))
+                .await
             }
         }
     }

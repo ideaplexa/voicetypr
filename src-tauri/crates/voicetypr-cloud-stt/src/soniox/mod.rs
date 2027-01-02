@@ -50,5 +50,32 @@ pub use cleanup::cleanup_stored_with_key;
 pub use storage::{storage_counts_with_key, SonioxCleanupResult, SonioxStorageCounts};
 pub use transcribe::{transcribe_typed, transcribe_typed_diarized};
 
+/// ISO 639-1 codes Soniox STT accepts in `language_hints`.
+const SUPPORTED_LANGUAGE_HINTS: &[&str] = &[
+    "af", "sq", "ar", "az", "eu", "be", "bn", "bs", "bg", "ca", "zh", "hr", "cs", "da", "nl", "en",
+    "et", "fi", "fr", "gl", "de", "el", "gu", "he", "hi", "hu", "is", "id", "it", "ja", "kn", "kk",
+    "ko", "lv", "lt", "mk", "ms", "ml", "mr", "no", "fa", "pl", "pt", "pa", "ro", "ru", "sr", "sk",
+    "sl", "es", "su", "sw", "sv", "tl", "ta", "te", "th", "tr", "uk", "ur", "uz", "vi", "cy",
+];
+
+/// Normalize hints to Soniox's ISO 639-1 table: trim, lowercase, take the base
+/// language of a region tag, drop `auto`/unsupported codes, dedupe, keep order.
+pub(crate) fn sanitize_language_hints<'a>(hints: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for raw in hints {
+        let normalized = raw.trim().to_ascii_lowercase();
+        let code = normalized.split(['-', '_']).next().unwrap_or_default();
+        if SUPPORTED_LANGUAGE_HINTS.contains(&code) && !kept.iter().any(|hint| hint == code) {
+            kept.push(code.to_string());
+        }
+    }
+    kept
+}
+
+/// Primary language first when concrete, then every declared language.
+pub(crate) fn language_hints(primary: Option<&str>, spoken: &[String]) -> Vec<String> {
+    sanitize_language_hints(primary.into_iter().chain(spoken.iter().map(String::as_str)))
+}
+
 #[cfg(test)]
 mod tests;

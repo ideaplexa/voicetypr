@@ -144,6 +144,41 @@ pub(super) fn soniox_stream_sink_eligible(
     )
 }
 
+/// Declared languages, primary first: trimmed, deduped case-insensitively,
+/// `auto` omitted. Providers filter their own supported hint formats.
+fn declared_languages(language: Option<&str>, spoken: &[String]) -> Vec<String> {
+    let mut hints: Vec<String> = Vec::new();
+    for code in language
+        .into_iter()
+        .chain(spoken.iter().map(String::as_str))
+    {
+        let code = code.trim();
+        if !code.is_empty()
+            && !code.eq_ignore_ascii_case("auto")
+            && !hints.iter().any(|kept| kept.eq_ignore_ascii_case(code))
+        {
+            hints.push(code.to_string());
+        }
+    }
+    hints
+}
+
+fn soniox_stream_config(
+    api_key: String,
+    sample_rate: u32,
+    channels: u16,
+    languages: &[String],
+    context: Option<crate::writing::SonioxContext>,
+) -> soniox_ws::SonioxStreamConfig {
+    soniox_ws::SonioxStreamConfig {
+        api_key,
+        sample_rate,
+        channels,
+        language_hints: languages.to_vec(),
+        context,
+    }
+}
+
 fn gemini_stream_config(
     api_key: String,
     sample_rate: u32,
@@ -207,16 +242,9 @@ pub(super) fn factory(
     let app = app.clone();
     let language = config.speech_language.trim();
     let language = (!language.is_empty()).then(|| language.to_owned());
-    // Gemini accepts multiple hints. Keep the resolved language first for vocabulary scope.
-    let gemini_languages = (provider == CloudProvider::Gemini).then(|| {
-        let mut hints = language.iter().cloned().collect::<Vec<_>>();
-        for code in &config.spoken_languages {
-            if !hints.contains(code) {
-                hints.push(code.clone());
-            }
-        }
-        hints
-    });
+    // Gemini and Soniox accept multiple hints. Keep the resolved language first.
+    let multi_language = matches!(provider, CloudProvider::Gemini | CloudProvider::Soniox)
+        .then(|| declared_languages(language.as_deref(), &config.spoken_languages));
     Some(Arc::new(move |sample_rate, channels| {
         let gate = Arc::new(Mutex::new(StreamSessionGate::new(generation)));
         let revision = Arc::new(AtomicU64::new(0));
@@ -255,19 +283,13 @@ pub(super) fn factory(
                 let context = settings.as_ref().and_then(|settings| {
                     crate::writing::compile_soniox_context(settings, language.as_deref())
                 });
-                let language_hints = language.into_iter().collect();
+                let language_hints = multi_language.clone().unwrap_or_default();
                 if !may_open() {
                     return None;
                 }
                 soniox_ws::open_on(
                     rt.inner(),
-                    soniox_ws::SonioxStreamConfig {
-                        api_key,
-                        sample_rate,
-                        channels,
-                        language_hints,
-                        context,
-                    },
+                    soniox_stream_config(api_key, sample_rate, channels, &language_hints, context),
                     move |p| partial(p.committed, p.tentative),
                 )
             }
@@ -322,7 +344,7 @@ pub(super) fn factory(
                     api_key,
                     sample_rate,
                     channels,
-                    gemini_languages.as_deref()?,
+                    multi_language.as_deref()?,
                     settings.as_ref(),
                 );
                 if !may_open() {

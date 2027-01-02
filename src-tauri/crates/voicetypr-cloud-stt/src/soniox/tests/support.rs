@@ -368,11 +368,11 @@ pub(super) async fn run_flow(
 ) -> Result<String, common::SttError> {
     let wav = Path::new("audio.wav");
     if diarized {
-        attempt_diarized_once(&client, "k", "stt-async-v6", wav, b"audio", None, None)
+        attempt_diarized_once(&client, "k", "stt-async-v6", wav, b"audio", &[], None)
             .await
             .map(|transcript| transcript.text)
     } else {
-        attempt_typed_once(&client, "k", "stt-async-v6", wav, b"audio", None, None).await
+        attempt_typed_once(&client, "k", "stt-async-v6", wav, b"audio", &[], None).await
     }
 }
 /// An upload `f-x` whose create answers only after the flow is gone.

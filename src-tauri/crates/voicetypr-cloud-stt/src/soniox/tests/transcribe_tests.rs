@@ -62,7 +62,7 @@ async fn typed_and_diarized_deliver_before_slow_cleanup_and_retain_protection() 
                     "stt-async-v6",
                     Path::new("audio.wav"),
                     b"audio",
-                    None,
+                    &[],
                     None,
                 )
                 .await
@@ -74,7 +74,7 @@ async fn typed_and_diarized_deliver_before_slow_cleanup_and_retain_protection() 
                     "stt-async-v6",
                     Path::new("audio.wav"),
                     b"audio",
-                    None,
+                    &[],
                     None,
                 )
                 .await
@@ -403,8 +403,9 @@ async fn typed_flow_deletes_transcription_and_file_after_success() {
         .mount(&server)
         .await;
 
+    let hints = ["en".to_string()];
     let (tid, result) =
-        run_typed_transcription(&client, "k", "stt-async-v6", "f1", Some("en"), None).await;
+        run_typed_transcription(&client, "k", "stt-async-v6", "f1", &hints, None).await;
     assert_eq!(result.unwrap(), "hello world");
     assert_eq!(tid.as_deref(), Some("t1"));
 
@@ -449,7 +450,7 @@ async fn typed_flow_deletes_transcription_and_file_after_job_error() {
         .await;
 
     let (tid, result) =
-        run_typed_transcription(&client, "k", "stt-async-v6", "f1", None, None).await;
+        run_typed_transcription(&client, "k", "stt-async-v6", "f1", &[], None).await;
     assert!(matches!(result, Err(common::SttError::Server)));
     assert_eq!(tid.as_deref(), Some("t1"));
 
@@ -480,7 +481,7 @@ async fn create_limit_exceeded_is_terminal_no_retry_and_deletes_orphan_file() {
         .await;
 
     let (tid, result) =
-        run_typed_transcription(&client, "k", "stt-async-v6", "f1", None, None).await;
+        run_typed_transcription(&client, "k", "stt-async-v6", "f1", &[], None).await;
     assert!(
         matches!(result, Err(common::SttError::LimitExceeded { .. })),
         "expected LimitExceeded, got {result:?}"
@@ -601,7 +602,7 @@ async fn storage_limit_self_heals_via_background_cleanup_and_retry() {
         "stt-async-v6",
         &wav,
         b"RIFF....WAVEfmt ".to_vec(),
-        None,
+        &[],
         None,
     )
     .await
@@ -664,7 +665,7 @@ async fn diarized_flow_deletes_transcription_and_file_after_success() {
         .await;
 
     let (tid, result) =
-        run_diarized_transcription(&client, "k", "stt-async-v6", "f1", None, None).await;
+        run_diarized_transcription(&client, "k", "stt-async-v6", "f1", &[], None).await;
     let result = result.unwrap();
     assert_eq!(result.text, "my fellow Americans.");
     assert_eq!(result.words.len(), 3);
@@ -795,7 +796,7 @@ async fn record_count_wall_wakes_on_record_deletions_not_file_frees() {
         "stt-async-v6",
         &wav,
         b"RIFF....WAVEfmt ".to_vec(),
-        None,
+        &[],
         None,
     )
     .await;

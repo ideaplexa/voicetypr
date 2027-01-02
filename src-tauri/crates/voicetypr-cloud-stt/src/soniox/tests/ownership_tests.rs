@@ -101,7 +101,7 @@ async fn slow_old_key_listing_does_not_block_new_key_flow_or_alias_active_ids() 
             "stt-async-v6",
             Path::new("audio.wav"),
             b"audio",
-            None,
+            &[],
             None,
         ),
     )
@@ -259,7 +259,7 @@ async fn definitive_create_auth_and_quota_rejections_still_clean_orphans_in_both
                     "stt-async-v6",
                     Path::new("audio.wav"),
                     b"audio",
-                    None,
+                    &[],
                     None,
                 )
                 .await
@@ -271,7 +271,7 @@ async fn definitive_create_auth_and_quota_rejections_still_clean_orphans_in_both
                     "stt-async-v6",
                     Path::new("audio.wav"),
                     b"audio",
-                    None,
+                    &[],
                     None,
                 )
                 .await
@@ -307,7 +307,7 @@ async fn definitive_create_throttle_retries_once_without_losing_cleanup_ownershi
         .mount(&server)
         .await;
     let owner = ActiveJobGuard::register("throttled-file", "k");
-    let payload = build_create_payload("stt-async-v6", "throttled-file", None, None, false);
+    let payload = build_create_payload("stt-async-v6", "throttled-file", &[], None, false);
     let id = create_transcription(&common::http_client(), "k", "throttled-file", &payload)
         .await
         .unwrap();
@@ -345,7 +345,7 @@ async fn accepted_create_without_usable_id_preserves_upload_in_both_flows_and_la
                     "stt-async-v6",
                     Path::new("audio.wav"),
                     b"audio",
-                    None,
+                    &[],
                     None,
                 )
                 .await
@@ -357,7 +357,7 @@ async fn accepted_create_without_usable_id_preserves_upload_in_both_flows_and_la
                     "stt-async-v6",
                     Path::new("audio.wav"),
                     b"audio",
-                    None,
+                    &[],
                     None,
                 )
                 .await

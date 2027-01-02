@@ -13,7 +13,7 @@ use std::path::Path;
 pub(super) fn build_create_payload(
     model: &str,
     file_id: &str,
-    language: Option<&str>,
+    language_hints: &[String],
     context: Option<crate::SonioxContext>,
     diarize: bool,
 ) -> serde_json::Value {
@@ -22,8 +22,9 @@ pub(super) fn build_create_payload(
         "file_id": file_id,
     });
 
-    if let Some(lang) = language.map(str::trim).filter(|lang| !lang.is_empty()) {
-        payload["language_hints"] = serde_json::json!([lang]);
+    let hints = super::sanitize_language_hints(language_hints.iter().map(String::as_str));
+    if !hints.is_empty() {
+        payload["language_hints"] = serde_json::json!(hints);
     }
 
     if let Some(context) = context {
@@ -49,6 +50,7 @@ pub async fn transcribe_typed(
     model: &str,
     wav_path: &Path,
     language: Option<&str>,
+    spoken_languages: &[String],
     soniox_context: Option<crate::SonioxContext>,
 ) -> Result<String, common::SttError> {
     use tokio::fs;
@@ -57,6 +59,7 @@ pub async fn transcribe_typed(
         .await
         .map_err(|_| common::SttError::BadResponse)?;
     let client = common::http_client();
+    let language_hints = super::language_hints(language, spoken_languages);
 
     transcribe_typed_with_autoheal(
         &client,
@@ -64,7 +67,7 @@ pub async fn transcribe_typed(
         model,
         wav_path,
         wav_bytes,
-        language,
+        &language_hints,
         soniox_context,
     )
     .await
@@ -84,7 +87,7 @@ pub(super) async fn transcribe_typed_with_autoheal(
     model: &str,
     wav_path: &Path,
     wav_bytes: Vec<u8>,
-    language: Option<&str>,
+    language_hints: &[String],
     soniox_context: Option<crate::SonioxContext>,
 ) -> Result<String, common::SttError> {
     const LIMIT_ATTEMPTS: usize = 2;
@@ -95,7 +98,7 @@ pub(super) async fn transcribe_typed_with_autoheal(
             model,
             wav_path,
             &wav_bytes,
-            language,
+            language_hints,
             soniox_context.clone(),
         )
         .await
@@ -129,7 +132,7 @@ pub(super) async fn attempt_typed_once(
     model: &str,
     wav_path: &Path,
     wav_bytes: &[u8],
-    language: Option<&str>,
+    language_hints: &[String],
     soniox_context: Option<crate::SonioxContext>,
 ) -> Result<String, common::SttError> {
     use reqwest::multipart::{Form, Part};
@@ -198,7 +201,7 @@ pub(super) async fn attempt_typed_once(
     drop(_upload_gate);
 
     let (_, result) =
-        run_typed_transcription(client, key, model, &file_id, language, soniox_context).await;
+        run_typed_transcription(client, key, model, &file_id, language_hints, soniox_context).await;
     result
 }
 
@@ -289,11 +292,11 @@ pub(super) async fn run_typed_transcription(
     key: &str,
     model: &str,
     file_id: &str,
-    language: Option<&str>,
+    language_hints: &[String],
     soniox_context: Option<crate::SonioxContext>,
 ) -> (Option<String>, Result<String, common::SttError>) {
     // 2) Create transcription -> transcription_id
-    let payload = build_create_payload(model, file_id, language, soniox_context, false);
+    let payload = build_create_payload(model, file_id, language_hints, soniox_context, false);
 
     let transcription_id = match create_transcription(client, key, file_id, &payload).await {
         Ok(id) => id,
@@ -395,6 +398,7 @@ pub async fn transcribe_typed_diarized(
     model: &str,
     wav_path: &Path,
     language: Option<&str>,
+    spoken_languages: &[String],
     soniox_context: Option<crate::SonioxContext>,
 ) -> Result<crate::CloudTranscript, common::SttError> {
     use tokio::fs;
@@ -403,6 +407,7 @@ pub async fn transcribe_typed_diarized(
         .await
         .map_err(|_| common::SttError::BadResponse)?;
     let client = common::http_client();
+    let language_hints = super::language_hints(language, spoken_languages);
 
     transcribe_diarized_with_autoheal(
         &client,
@@ -410,7 +415,7 @@ pub async fn transcribe_typed_diarized(
         model,
         wav_path,
         wav_bytes,
-        language,
+        &language_hints,
         soniox_context,
     )
     .await
@@ -425,7 +430,7 @@ pub(super) async fn transcribe_diarized_with_autoheal(
     model: &str,
     wav_path: &Path,
     wav_bytes: Vec<u8>,
-    language: Option<&str>,
+    language_hints: &[String],
     soniox_context: Option<crate::SonioxContext>,
 ) -> Result<crate::CloudTranscript, common::SttError> {
     const LIMIT_ATTEMPTS: usize = 2;
@@ -436,7 +441,7 @@ pub(super) async fn transcribe_diarized_with_autoheal(
             model,
             wav_path,
             &wav_bytes,
-            language,
+            language_hints,
             soniox_context.clone(),
         )
         .await
@@ -470,7 +475,7 @@ pub(super) async fn attempt_diarized_once(
     model: &str,
     wav_path: &Path,
     wav_bytes: &[u8],
-    language: Option<&str>,
+    language_hints: &[String],
     soniox_context: Option<crate::SonioxContext>,
 ) -> Result<crate::CloudTranscript, common::SttError> {
     use reqwest::multipart::{Form, Part};
@@ -530,7 +535,8 @@ pub(super) async fn attempt_diarized_once(
     drop(_upload_gate);
 
     let (_, result) =
-        run_diarized_transcription(client, key, model, &file_id, language, soniox_context).await;
+        run_diarized_transcription(client, key, model, &file_id, language_hints, soniox_context)
+            .await;
     result
 }
 
@@ -541,14 +547,14 @@ pub(super) async fn run_diarized_transcription(
     key: &str,
     model: &str,
     file_id: &str,
-    language: Option<&str>,
+    language_hints: &[String],
     soniox_context: Option<crate::SonioxContext>,
 ) -> (
     Option<String>,
     Result<crate::CloudTranscript, common::SttError>,
 ) {
     // 2) Create transcription with diarization -> transcription_id
-    let payload = build_create_payload(model, file_id, language, soniox_context, true);
+    let payload = build_create_payload(model, file_id, language_hints, soniox_context, true);
 
     let transcription_id = match create_transcription(client, key, file_id, &payload).await {
         Ok(id) => id,

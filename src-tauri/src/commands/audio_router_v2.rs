@@ -437,6 +437,7 @@ pub(super) async fn apply(
         &target_engine,
         &target_job,
         audio,
+        &config.spoken_languages,
         generation,
     ) {
         Ok(request) => request,

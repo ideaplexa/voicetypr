@@ -274,7 +274,7 @@ async fn transient_rate_limit_429_stays_rate_limited_without_destructive_drain()
         "stt-async-v6",
         &wav,
         b"RIFF....WAVEfmt ".to_vec(),
-        None,
+        &[],
         None,
     )
     .await
