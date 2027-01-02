@@ -1,5 +1,5 @@
 use super::{
-    catalog::{matching, writes_english, Asset, CATALOG},
+    catalog::{matching, CATALOG},
     manager, splitter,
 };
 use crate::{transcription::request::CancellationToken, writing::WritingSettings};
@@ -10,12 +10,18 @@ use std::{
         Arc, LazyLock, Mutex, MutexGuard,
     },
 };
-use tinyasr::{lid, Models, Transcription, Vad};
+use tinyasr::{Models, Transcription};
+
+mod detector;
+mod lru;
+
+pub(crate) use detector::Detector;
+use detector::{auto_candidates, candidate_writes_english};
+#[cfg(test)]
+use detector::{locked_candidate, select_auto_language};
+use lru::Lru;
 
 pub(crate) const DEFAULT_CONTEXT_SCORE: f32 = 1.8;
-/// Minimum probability of a `writes_english` candidate in `tinylid`'s top
-/// results for the uncertain EN fallback.
-const MIN_FALLBACK_TOP_PROB: f32 = 0.10;
 /// Packs kept loaded between takes.
 const MAX_RESIDENT: usize = 2;
 
@@ -23,8 +29,8 @@ pub struct TinyAsrEngine {
     resident: Lru<&'static str, Arc<Models>>,
     last_language: Option<String>,
     last_language_generation: u64,
-    lid: Option<Arc<lid::Model>>,
-    vad: Option<Arc<Vad>>,
+    lid: Option<Arc<tinyasr::lid::Model>>,
+    vad: Option<Arc<tinyasr::Vad>>,
     closed: bool,
     /// Tripped by [`unload`](TinyAsrEngine::unload), so a live session never
     /// keeps an unloaded pack in memory. Every load after it gets a new one.
@@ -45,52 +51,6 @@ impl Default for TinyAsrEngine {
     }
 }
 
-/// Least-recently-used first, at most `capacity` entries.
-struct Lru<K, V> {
-    entries: Vec<(K, V)>,
-    capacity: usize,
-}
-
-impl<K: PartialEq, V> Lru<K, V> {
-    fn new(capacity: usize) -> Self {
-        Self {
-            entries: Vec::with_capacity(capacity),
-            capacity,
-        }
-    }
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-    fn touch(&mut self, key: &K) -> Option<&V> {
-        let index = self.entries.iter().position(|(k, _)| k == key)?;
-        let entry = self.entries.remove(index);
-        self.entries.push(entry);
-        Some(&self.entries.last().expect("just pushed").1)
-    }
-    fn insert(&mut self, key: K, value: V) -> Option<(K, V)> {
-        if let Some(index) = self.entries.iter().position(|(k, _)| k == &key) {
-            self.entries.remove(index);
-        }
-        self.entries.push((key, value));
-        (self.entries.len() > self.capacity).then(|| self.entries.remove(0))
-    }
-    /// Drops the least recently used entries down to `keep`.
-    fn retain_recent(&mut self, keep: usize) -> usize {
-        let drop = self.entries.len().saturating_sub(keep.min(self.capacity));
-        if drop > 0 {
-            self.entries.drain(..drop);
-        }
-        drop
-    }
-    fn clear(&mut self) {
-        self.entries.clear();
-    }
-}
-
 /// Beam of the batch decode and of a live session: their text must match.
 pub(super) const BEAM: usize = 2;
 const MISSING: &str = "Download a matching TinyASR pack in Transcription.";
@@ -99,91 +59,6 @@ const MISSING: &str = "Download a matching TinyASR pack in Transcription.";
 pub(super) struct Loaded {
     pub models: Arc<Models>,
     pub revoked: Arc<AtomicBool>,
-}
-
-/// Chooses the language of an `auto` take among the declared languages.
-pub(super) struct Detector {
-    candidates: Vec<String>,
-    writes_english: Vec<bool>,
-    last_language: Option<String>,
-    /// `None` when there is only one candidate.
-    lid: Option<Arc<lid::Model>>,
-    vad: Option<Arc<Vad>>,
-}
-
-type Heard<'a> = (Option<(String, f32)>, Vec<(&'a str, f32)>);
-
-impl Detector {
-    /// The only language there is to choose.
-    pub fn only(&self) -> Option<&str> {
-        self.lid.is_none().then(|| self.candidates[0].as_str())
-    }
-
-    pub fn candidates(&self) -> &[String] {
-        &self.candidates
-    }
-
-    pub fn vad(&self) -> Option<Arc<Vad>> {
-        self.vad.clone()
-    }
-
-    /// Samples of speech in `audio`.
-    pub fn speech(&self, audio: &[f32]) -> usize {
-        self.vad
-            .as_ref()
-            .map_or(audio.len(), |vad| splitter::speech_samples(vad, audio))
-    }
-
-    fn hear(&self, audio: &[f32]) -> Heard<'_> {
-        let candidates: Vec<&str> = self.candidates.iter().map(String::as_str).collect();
-        self.lid.as_ref().map_or((None, Vec::new()), |lid| {
-            lid.detect_with_top(audio, &candidates, 3, lid::Mode::Fast)
-        })
-    }
-
-    fn writes_english_for(&self, language: &str) -> bool {
-        self.candidates
-            .iter()
-            .position(|c| c.eq_ignore_ascii_case(language))
-            .and_then(|index| self.writes_english.get(index).copied())
-            .unwrap_or(false)
-    }
-
-    pub fn choose(&self, audio: &[f32]) -> String {
-        let (detected, top) = self.hear(audio);
-        let last = self.last_language.as_deref();
-        let writes_english = |language: &str| self.writes_english_for(language);
-        select_auto_language(&self.candidates, last, detected, &top, &writes_english)
-    }
-
-    /// The language only when the top candidate holds at least a 95% relative
-    /// share of the declared candidates.
-    pub fn confident(&self, audio: &[f32]) -> Option<String> {
-        let (detected, _) = self.hear(audio);
-        locked_candidate(&self.candidates, detected)
-    }
-
-    /// The language when the audio has at least 1 s of speech and a 95% lock.
-    pub fn lock(&self, audio: &[f32]) -> Option<String> {
-        if let Some(only) = self.only() {
-            return Some(only.to_owned());
-        }
-        if audio.is_empty() || self.speech(audio) < splitter::MIN_STRETCH_SPEECH {
-            return None;
-        }
-        self.confident(audio)
-    }
-
-    /// The top declared candidate and its restricted relative share.
-    pub fn top(&self, audio: &[f32]) -> Option<(String, f32)> {
-        let (detected, _) = self.hear(audio);
-        detected.map(|(code, share)| {
-            let code = match_candidate(&self.candidates, &code)
-                .unwrap_or(code.as_str())
-                .to_owned();
-            (code, share)
-        })
-    }
 }
 
 fn threads() -> usize {
@@ -205,111 +80,6 @@ pub(crate) fn context_phrases(settings: &WritingSettings, language: &str) -> Vec
         .filter(|s| !s.trim().is_empty() && s.len() <= 256)
         .take(256)
         .collect()
-}
-
-/// The declared languages, or every installed pack's languages only when none
-/// were declared. Ticked languages without an installed pack stay candidates.
-fn auto_candidates(installed: &[&str], spoken_languages: &[String]) -> Vec<String> {
-    let mut candidates: Vec<String> = Vec::new();
-    for code in spoken_languages {
-        let code = code.trim();
-        if code.is_empty() || code.eq_ignore_ascii_case("auto") {
-            continue;
-        }
-        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(code)) {
-            candidates.push(code.to_owned());
-        }
-    }
-    if !candidates.is_empty() {
-        return candidates;
-    }
-    for code in installed {
-        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(code)) {
-            candidates.push((*code).to_owned());
-        }
-    }
-    candidates
-}
-
-fn match_candidate_index(candidates: &[String], code: &str) -> Option<usize> {
-    candidates
-        .iter()
-        .position(|candidate| lid::code_allows(candidate, code))
-}
-
-fn match_candidate<'a>(candidates: &'a [String], code: &str) -> Option<&'a str> {
-    match_candidate_index(candidates, code).map(|index| candidates[index].as_str())
-}
-
-fn candidate_writes_english(installed: &[&Asset], candidates: &[String]) -> Vec<bool> {
-    candidates
-        .iter()
-        .map(|language| {
-            writes_english(language, |pack| {
-                installed.iter().any(|available| available.id == pack.id)
-            })
-        })
-        .collect()
-}
-
-fn writes_english_fallback(
-    candidates: &[String],
-    top: &[(&str, f32)],
-    writes_english: &dyn Fn(&str) -> bool,
-) -> Option<String> {
-    top.iter().find_map(|(code, prob)| {
-        if *prob < MIN_FALLBACK_TOP_PROB {
-            return None;
-        }
-        let index = match_candidate_index(candidates, code)?;
-        let candidate = &candidates[index];
-        writes_english(candidate).then(|| candidate.clone())
-    })
-}
-
-fn locked_candidate(candidates: &[String], detected: Option<(String, f32)>) -> Option<String> {
-    let (code, share) = detected?;
-    if share < splitter::LOCK_SHARE {
-        return None;
-    }
-    match_candidate(candidates, &code).map(str::to_owned)
-}
-
-fn select_auto_language(
-    candidates: &[String],
-    last_language: Option<&str>,
-    detected: Option<(String, f32)>,
-    top: &[(&str, f32)],
-    writes_english: &dyn Fn(&str) -> bool,
-) -> String {
-    if let Some((det, share)) = detected {
-        let locked = (share >= splitter::LOCK_SHARE)
-            .then(|| match_candidate(candidates, &det))
-            .flatten();
-        if let Some(matched) = locked {
-            return matched.to_owned();
-        }
-        // Uncertain: when English is the top candidate but a pack that also
-        // writes English (`bn`, `hi-mr-ur`) is heard, use that pack. It can
-        // write some English; the English pack cannot write Bangla or Hindi.
-        if det.eq_ignore_ascii_case("en") {
-            if let Some(fallback) = writes_english_fallback(candidates, top, writes_english) {
-                return fallback;
-            }
-        }
-        if let Some(prev) = last_language.and_then(|p| match_candidate(candidates, p)) {
-            return prev.to_owned();
-        }
-        if let Some(matched) = match_candidate(candidates, &det) {
-            return matched.to_owned();
-        }
-    }
-    if let Some(prev) = last_language.and_then(|p| match_candidate(candidates, p)) {
-        return prev.to_owned();
-    }
-    candidates
-        .first()
-        .map_or_else(|| "en".to_owned(), Clone::clone)
 }
 
 /// Joins two stretches' text with a space unless one side starts or ends with a
@@ -419,15 +189,15 @@ impl TinyAsrEngine {
                 return Err("Transcription cancelled");
             }
             if self.vad.is_none() {
-                let vad = Vad::from_onnx(&bytes).map_err(|_| error)?;
+                let vad = tinyasr::Vad::from_onnx(&bytes).map_err(|_| error)?;
                 self.vad = Some(Arc::new(vad));
             }
             if self.closed || cancelled() {
                 return Err("Transcription cancelled");
             }
             if self.lid.is_none() {
-                let mut lid =
-                    lid::Model::from_file(CATALOG.shared.tinylid.path(dir)).map_err(|_| error)?;
+                let mut lid = tinyasr::lid::Model::from_file(CATALOG.shared.tinylid.path(dir))
+                    .map_err(|_| error)?;
                 lid.set_vad(&bytes).map_err(|_| error)?;
                 lid.set_threads(threads());
                 self.lid = Some(Arc::new(lid));

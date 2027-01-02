@@ -1,11 +1,14 @@
 //! Batch against live on real packs and speech, through the code a take runs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::audio::stream_tap::StreamTapSink;
 use crate::tinyasr::engine::TinyAsrEngine;
 use crate::transcription::request::CancellationToken;
+use crate::writing::WritingSettings;
 
 fn words(text: &str) -> Vec<String> {
     let keep = |c: char| c.is_alphanumeric() || ('\u{980}'..='\u{9ff}').contains(&c) || c == '\'';
