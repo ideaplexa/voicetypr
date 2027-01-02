@@ -81,12 +81,16 @@ fn apple_silicon_follows_the_real_speech_measurements() {
     for language in ["de", "es", "fr", "it", "pt"] {
         let r = route_for(MAC, language, &[], &[]);
         let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
+        assert!(others.contains(&TURBO), "{language}");
         assert!(
-            others.contains(&V3) && others.contains(&TURBO),
-            "{language}"
+            !others.contains(&V3),
+            "{language}: leaving-soon V3 is not recommended"
         );
-        // With V3 and Turbo downloaded, the long-take rule still runs V3 now.
+        // With V3 and Turbo downloaded, the active download runs now.
         let r = route_for(MAC, language, &[V3, TURBO], &[]);
+        assert_eq!(r.ready.unwrap().model, TURBO, "{language}");
+        // An installed leaving-soon model still runs when nothing active is downloaded.
+        let r = route_for(MAC, language, &[V3], &[]);
         assert_eq!(r.ready.unwrap().model, V3, "{language}");
     }
 }
@@ -129,7 +133,8 @@ fn ultra_leads_english_for_one_or_many_languages_and_v2_stays_a_fallback() {
         )
     );
     let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
-    assert_eq!(others[..4], [V2, NANO_8BIT, TURBO, V3]);
+    assert_eq!(others, [NANO_8BIT, TURBO]);
+    assert!(!others.contains(&V2) && !others.contains(&V3));
     let multilingual = route_spoken(MAC, "en", &["en", "de"], &[], &[]);
     assert_eq!(multilingual.best.unwrap().model, ULTRA);
     // A downloaded legacy model still runs now until the user switches.
@@ -151,7 +156,7 @@ fn dutch_keeps_its_measured_order_and_long_take_guard() {
             Evidence::Measured(LONG_TAKES)
         )
     );
-    assert_eq!(r.ready.unwrap().model, V3);
+    assert_eq!(r.ready.unwrap().model, TURBO);
     let turbo = r.others[0];
     assert_eq!(
         (turbo.model, turbo.reason, turbo.evidence),
@@ -161,7 +166,8 @@ fn dutch_keeps_its_measured_order_and_long_take_guard() {
             Evidence::Measured(FLEURS)
         )
     );
-    assert_eq!(r.others[1].model, V3);
+    assert_eq!(r.others[1].model, NANO_8BIT);
+    assert!(r.others.iter().all(|c| c.model != V3));
 }
 
 #[test]
@@ -341,11 +347,20 @@ fn without_the_best_model_downloaded_the_best_downloaded_one_runs_now() {
     let ready = r.ready.unwrap();
     assert_eq!(
         (ready.model, ready.reason),
-        (V3, Reason::AlreadyDownloaded),
-        "the long-take rule holds for what runs now"
+        (TURBO, Reason::AlreadyDownloaded),
+        "an active download runs before an installed leaving-soon model"
     );
     let turbo_only = route_for(MAC, "en", &[TURBO], &[]);
     assert_eq!(turbo_only.ready.unwrap().model, TURBO);
+    let leaving_soon_only = route_for(MAC, "en", &[V3], &[]);
+    assert_eq!(
+        (
+            leaving_soon_only.ready.unwrap().model,
+            leaving_soon_only.ready.unwrap().reason
+        ),
+        (V3, Reason::AlreadyDownloaded),
+        "an installed leaving-soon model still runs"
+    );
     assert!(route_for(MAC, "en", &[], &[]).ready.is_none());
     let only_v2 = route_for(MAC, "de", &[V2], &[]);
     assert!(
@@ -422,6 +437,8 @@ fn unmeasured_parakeet_order_matches_todays_auto_select() {
             supported_languages: Vec::new(),
             runtime: String::new(),
             update_size: None,
+            lifecycle: m.lifecycle,
+            successor: m.successor,
         })
         .collect();
     let today = crate::recognition::model_selection::pick_best_parakeet_model(statuses).unwrap();

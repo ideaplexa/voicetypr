@@ -94,7 +94,21 @@ fn turbo_as_the_ready_primary_is_a_single_multilingual_engine() {
 #[test]
 fn english_and_german_on_v2_plus_turbo_plan_primary_with_ready_alternate() {
     let downloaded = downloaded(&[V2, TURBO]);
-    let plan = plan_multilingual(&facts("en", &["en", "de"], &downloaded, &[], false));
+    // Auto-planning prefers the active Turbo download, which covers both.
+    let auto = plan_multilingual(&facts("en", &["en", "de"], &downloaded, &[], false));
+    assert!(
+        matches!(
+            auto,
+            MultiLanguagePlan::SingleMultilingualEngine { ref choice, .. }
+                if choice.engine == "whisper" && choice.model == TURBO
+        ),
+        "expected Turbo alone, got {auto:?}"
+    );
+    // An already-selected retired V2 still keeps its ready German alternate.
+    let plan = plan_multilingual_for_primary(
+        &facts("en", &["en", "de"], &downloaded, &[], false),
+        local("parakeet", V2),
+    );
     match plan {
         MultiLanguagePlan::PrimaryWithAlternates {
             primary,
@@ -154,7 +168,12 @@ fn cloud_alternates_fail_closed_when_cloud_is_not_allowed() {
 
 fn v2_turbo_plan(spoken: &[&str], language: &str) -> MultiLanguagePlan {
     let downloaded = downloaded(&[V2, TURBO]);
-    plan_multilingual(&facts(language, spoken, &downloaded, &[], false))
+    // The user's already-selected retired V2 keeps dictating while Turbo is
+    // the ready alternate for the other spoken languages.
+    plan_multilingual_for_primary(
+        &facts(language, spoken, &downloaded, &[], false),
+        local("parakeet", V2),
+    )
 }
 
 fn rerouted(plan: &MultiLanguagePlan, text: &str) -> RerouteDecision {
@@ -443,16 +462,12 @@ fn deepgram_coverage_uses_the_selected_cloud_model() {
         &nova2,
         true,
     ));
-    let MultiLanguagePlan::PrimaryWithAlternates {
-        primary,
-        alternates,
-        ..
-    } = plan
-    else {
-        panic!("Nova 2 must not claim Bengali coverage: {plan:?}");
-    };
-    assert_eq!(primary.model, "nova-2");
-    assert!(alternates.is_empty());
+    // A saved Nova 2 selection now runs its successor Nova 3, which covers Bengali.
+    assert!(
+        matches!(plan, MultiLanguagePlan::SingleMultilingualEngine { ref choice, .. }
+            if choice.engine == "deepgram" && choice.model == "nova-3"),
+        "Nova 2 resolves to Nova 3 and covers English and Bengali: {plan:?}"
+    );
 
     let nova3 = [("deepgram", "nova-3")];
     let plan = plan_multilingual(&facts_with_cloud_models(
@@ -555,8 +570,12 @@ fn same_engine_normalizes_cloud_successor_models() {
         &PlannedEngine::runtime("soniox", "stt-async-v5"),
         &PlannedEngine::runtime("soniox", "stt-async-v6")
     ));
-    assert!(!same_engine(
+    assert!(same_engine(
         &PlannedEngine::runtime("deepgram", "nova-2"),
         &PlannedEngine::runtime("deepgram", "nova-3")
+    ));
+    assert!(!same_engine(
+        &PlannedEngine::runtime("deepgram", "nova-3"),
+        &PlannedEngine::runtime("deepgram", "nova-3-general")
     ));
 }

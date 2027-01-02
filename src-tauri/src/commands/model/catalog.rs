@@ -1,3 +1,4 @@
+use crate::model_lifecycle::{ModelLifecycle, ModelSuccessor};
 use crate::parakeet::{ParakeetManager, ParakeetModelStatus};
 use crate::secure_store;
 use crate::whisper::manager::{ModelInfo, WhisperManager};
@@ -32,6 +33,8 @@ pub struct UnifiedModelInfo {
     pub gpu_controls_available: bool,
     /// Bytes of the update offered over an earlier verified download.
     pub update_size: Option<u64>,
+    pub lifecycle: ModelLifecycle,
+    pub successor: Option<ModelSuccessor>,
 }
 
 #[derive(serde::Serialize)]
@@ -151,6 +154,8 @@ fn convert_whisper_model(
         gpu_controls_available: cfg!(target_os = "windows"),
         available_models: None,
         update_size,
+        lifecycle: info.lifecycle,
+        successor: info.successor,
     }
 }
 
@@ -174,6 +179,8 @@ fn convert_parakeet_model(status: ParakeetModelStatus) -> UnifiedModelInfo {
         gpu_controls_available: false,
         available_models: None,
         update_size: status.update_size,
+        lifecycle: status.lifecycle,
+        successor: status.successor,
     }
 }
 
@@ -209,6 +216,8 @@ fn collect_cloud_models(app: &AppHandle) -> Vec<UnifiedModelInfo> {
                 gpu_controls_available: false,
                 available_models: Some(provider.available_models().to_vec()),
                 update_size: None,
+                lifecycle: ModelLifecycle::Active,
+                successor: None,
             }
         })
         .collect()
@@ -253,4 +262,37 @@ pub async fn set_cloud_stt_model(
         model.id
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new Apple Silicon install sees five local rows: the active Whisper
+    /// Turbo, three active Parakeet/Cohere rows, and TinyASR.
+    #[test]
+    fn apple_silicon_new_install_has_five_active_local_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let whisper =
+            WhisperManager::new_for_platform(dir.path().to_path_buf(), "macos", "aarch64");
+        let mut names: Vec<String> = whisper.get_listed_models().into_keys().collect();
+        names.extend(
+            crate::parakeet::models::catalog_for_platform("macos", "aarch64")
+                .into_iter()
+                .filter(|model| model.lifecycle.listed(false))
+                .map(|model| model.id.to_string()),
+        );
+        names.push("tinyasr".to_string());
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "cohere-transcribe-2-8bit",
+                "cohere-transcribe-2-nano-8bit",
+                "large-v3-turbo",
+                "parakeet-ultra",
+                "tinyasr",
+            ]
+        );
+    }
 }

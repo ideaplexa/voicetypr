@@ -6,7 +6,7 @@ import { localModelMaker } from "@/lib/localModelMaker";
 import { TranscriptionHeader } from "./models/TranscriptionHeader";
 import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
-import { isCloudModel, isLocalModel } from "@/types";
+import { isCloudModel, isLocalModel, type ModelSuccessor } from "@/types";
 import { friendlyModelError } from "@/lib/friendlyErrors";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
 import { isCloudEngine, resolveCloudModelLabel } from "@/lib/cloudProviders";
@@ -86,6 +86,7 @@ export function ModelsSection({
   const [spokenSaveInFlight, setSpokenSaveInFlight] = useState(false);
   const { pending, recommendation, refreshPending } = useLanguageRecommendations(language.settings, language.spokenLanguages);
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
+  const [pendingSuccessor, setPendingSuccessor] = useState<{ from: string; to: string } | null>(null);
   const modelLoading = useModelLoading((model, reason) => {
     if (model === currentModel) setSelectProblem({ model, reason: friendlyModelError(reason), load: true });
   });
@@ -132,6 +133,13 @@ export function ModelsSection({
     void remotes.fetchActiveRemoteServer();
     void remotes.fetchRemoteServers();
     void refreshSettings();
+  });
+  // A successor download is verified before this event fires; only then does
+  // the old leaving-soon model give way, and only if it is still in use.
+  useTauriEvent<{ model: string }>("model-downloaded", ({ model }) => {
+    if (!pendingSuccessor || pendingSuccessor.to !== model) return;
+    setPendingSuccessor(null);
+    if (currentModel === pendingSuccessor.from) selectModel(model);
   });
 
   const local = useMemo(
@@ -354,9 +362,21 @@ export function ModelsSection({
     }
   }
   function selectModel(name: string) {
+    setPendingSuccessor(null);
     if (refuseBlocked(name)) return;
     if (isLocal(name)) setPendingSelect(name);
     void remotes.clearActiveRemote().then(() => select(name));
+  }
+  /** Switch to a leaving-soon model's successor: download first when missing, never delete the old model. */
+  function switchToSuccessor(from: string, successor: ModelSuccessor) {
+    const target = modelsByName[successor.model];
+    if (target && isLocalModel(target) && target.downloaded && !target.requires_setup) {
+      setPendingSuccessor(null);
+      selectModel(successor.model);
+      return;
+    }
+    setPendingSuccessor({ from, to: successor.model });
+    void onDownload(successor.model);
   }
 
   const problem = languageProblem ?? (selectProblem ? { title: `Couldn't ${selectProblem.load ? "load" : "switch to"} ${modelLabel(selectProblem.model)}`, reason: selectProblem.reason } : null);
@@ -478,6 +498,7 @@ export function ModelsSection({
               onCancelDownload={onCancelDownload}
               onRepair={onRepair}
               onSelect={onSelect}
+              onSwitchSuccessor={switchToSuccessor}
               currentModel={activeModel}
               activeRemoteServer={remotes.activeRemoteServer}
               clearActiveRemote={remotes.clearActiveRemote}

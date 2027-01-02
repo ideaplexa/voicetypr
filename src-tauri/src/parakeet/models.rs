@@ -2,6 +2,8 @@
 
 use once_cell::sync::Lazy;
 
+use crate::model_lifecycle::{ModelLifecycle, ModelSuccessor, PARAKEET_ULTRA_SUCCESSOR};
+
 use super::pins::{
     ParakeetModelPin, COHERE_FULL_F16_PIN, COHERE_FULL_Q8_PIN, COHERE_NANO_F16_LEGACY_PIN,
     COHERE_NANO_F16_PIN, COHERE_NANO_Q8_LEGACY_PIN, COHERE_NANO_Q8_PIN,
@@ -21,20 +23,6 @@ pub enum ParakeetModelKind {
 }
 
 impl ParakeetModelKind {
-    pub(crate) fn listed(
-        self,
-        downloaded: bool,
-        selected: bool,
-        has_folder: impl FnOnce() -> bool,
-    ) -> bool {
-        !matches!(
-            self,
-            Self::TdtV2 | Self::CohereTranscribe2NanoFull | Self::CohereTranscribe2Full
-        ) || downloaded
-            || selected
-            || has_folder()
-    }
-
     /// Whether this is a Cohere Transcribe Core ML export.
     pub fn is_cohere(self) -> bool {
         matches!(
@@ -209,6 +197,8 @@ pub struct ParakeetModelDefinition {
     /// Note: ALL Parakeet models require Apple Silicon (FluidAudio uses Apple Neural Engine).
     /// This flag indicates models that have extra compatibility issues (e.g., V2 SIGFPE crashes).
     pub apple_silicon_only: bool,
+    pub lifecycle: ModelLifecycle,
+    pub successor: Option<ModelSuccessor>,
 }
 
 /// Check if running on Apple Silicon (aarch64)
@@ -294,6 +284,10 @@ fn onnx_row(onnx: &super::onnx::download::OnnxModel) -> ParakeetModelDefinition 
         .map_or("", |release| release.published.repository);
     model.files = &[];
     model.estimated_size = onnx.size();
+    // Windows Parakeet V3 stays active until Ultra is benchmarked in German
+    // and Spanish there; the Mac catalog row leaves soon.
+    model.lifecycle = ModelLifecycle::Active;
+    model.successor = None;
     model
 }
 
@@ -341,6 +335,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 483_257_283,
             kind: ParakeetModelKind::TdtV3,
             apple_silicon_only: false,
+            lifecycle: ModelLifecycle::LeavingSoon,
+            successor: Some(PARAKEET_ULTRA_SUCCESSOR),
         },
         ParakeetModelDefinition {
             id: "parakeet-ultra",
@@ -382,6 +378,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 632_162_964,
             kind: ParakeetModelKind::TdtUltra,
             apple_silicon_only: false,
+            lifecycle: ModelLifecycle::Active,
+            successor: None,
         },
         ParakeetModelDefinition {
             id: "parakeet-tdt-0.6b-v2",
@@ -420,6 +418,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 464_413_291,
             kind: ParakeetModelKind::TdtV2,
             apple_silicon_only: true,
+            lifecycle: ModelLifecycle::Retired,
+            successor: None,
         },
         ParakeetModelDefinition {
             id: "parakeet-unified-640ms",
@@ -458,6 +458,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 608_531_819,
             kind: ParakeetModelKind::UnifiedEnglish640,
             apple_silicon_only: false,
+            lifecycle: ModelLifecycle::LeavingSoon,
+            successor: Some(PARAKEET_ULTRA_SUCCESSOR),
         },
         ParakeetModelDefinition {
             id: "nemotron-multilingual-1120ms",
@@ -506,6 +508,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 665_000_000,
             kind: ParakeetModelKind::NemotronMultilingual1120,
             apple_silicon_only: false,
+            lifecycle: ModelLifecycle::LeavingSoon,
+            successor: Some(PARAKEET_ULTRA_SUCCESSOR),
         },
         ParakeetModelDefinition {
             id: "cohere-transcribe-2-nano-8bit",
@@ -523,6 +527,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 509_944_000,
             kind: ParakeetModelKind::CohereTranscribe2Nano8bit,
             apple_silicon_only: false,
+            lifecycle: ModelLifecycle::Active,
+            successor: None,
         },
         ParakeetModelDefinition {
             id: "cohere-transcribe-2-nano-full",
@@ -541,6 +547,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 942_521_796,
             kind: ParakeetModelKind::CohereTranscribe2NanoFull,
             apple_silicon_only: false,
+            lifecycle: ModelLifecycle::Retired,
+            successor: None,
         },
         ParakeetModelDefinition {
             id: "cohere-transcribe-2-8bit",
@@ -558,6 +566,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 2_262_420_058,
             kind: ParakeetModelKind::CohereTranscribe2Full8bit,
             apple_silicon_only: false,
+            lifecycle: ModelLifecycle::Active,
+            successor: None,
         },
         ParakeetModelDefinition {
             id: "cohere-transcribe-2-full",
@@ -576,6 +586,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             estimated_size: 4_255_175_806,
             kind: ParakeetModelKind::CohereTranscribe2Full,
             apple_silicon_only: false,
+            lifecycle: ModelLifecycle::Retired,
+            successor: None,
         },
     ]
 });

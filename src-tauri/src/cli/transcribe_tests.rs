@@ -389,7 +389,7 @@ fn cli_reports_executed_soniox_model_not_the_legacy_argument() {
     );
     for (model, engine) in [
         ("base.en", Some("whisper")),
-        ("nova-2", Some("deepgram")),
+        ("nova-3", Some("deepgram")),
         ("openai", None),
     ] {
         assert_eq!(
@@ -399,6 +399,13 @@ fn cli_reports_executed_soniox_model_not_the_legacy_argument() {
             model
         );
     }
+    assert_eq!(
+        resolve_cli_model_selection(Some("nova-2"), Some("deepgram"), &settings)
+            .unwrap()
+            .0,
+        "nova-3",
+        "a retired cloud model id resolves to its successor"
+    );
 }
 
 #[test]
@@ -409,7 +416,6 @@ fn a_cloud_model_id_selects_its_provider_without_an_engine_flag() {
         ..Default::default()
     };
     for (model, engine) in [
-        ("nova-2", "deepgram"),
         ("nova-3", "deepgram"),
         ("stt-async-v6", "soniox"),
         ("whisper-large-v3", "groq"),

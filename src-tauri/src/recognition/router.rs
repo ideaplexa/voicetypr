@@ -10,6 +10,8 @@
 //! user picks a dictation language the selected model can't do.
 
 mod catalog;
+#[cfg(test)]
+mod lifecycle_tests;
 mod measurements;
 mod routing;
 #[cfg(test)]

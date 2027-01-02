@@ -96,7 +96,7 @@ async fn catalogs_and_selection_reflect_provider_specific_models_and_key_namespa
     assert!(!report.to_string().contains("CANARY"));
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["selected_engine"], "deepgram");
-    assert_eq!(report["selected_model"], "nova-2");
+    assert_eq!(report["selected_model"], "nova-3");
     let stt = &report["stt"];
     assert_eq!(stt.as_array().unwrap().len(), CloudProvider::ALL.len() + 4);
     for id in ["whisper", "parakeet", "tinyasr", "remote"]
@@ -114,7 +114,8 @@ async fn catalogs_and_selection_reflect_provider_specific_models_and_key_namespa
             assert!(caps[key].is_string());
         }
     }
-    assert_eq!(row(stt, "deepgram")["capabilities"]["vocabulary"], "none");
+    // The saved Nova 2 selection runs its successor Nova 3, which takes keyterms.
+    assert_eq!(row(stt, "deepgram")["capabilities"]["vocabulary"], "terms");
     assert_eq!(row(stt, "deepgram")["key_present"], true);
     assert_eq!(row(stt, "openai")["key_present"], false);
     assert_eq!(row(stt, "remote")["configured"], true);
@@ -131,7 +132,7 @@ async fn catalogs_and_selection_reflect_provider_specific_models_and_key_namespa
     assert_eq!(row(polish, "local-light")["available"], true);
     let report = settings::snapshot(app.handle()).await.unwrap();
     assert_eq!(report["schema_version"], 1);
-    assert_eq!(report["settings"]["current_model"], "nova-2");
+    assert_eq!(report["settings"]["current_model"], "nova-3");
     assert_eq!(report["settings"]["ai_model"], model);
 }
 

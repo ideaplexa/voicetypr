@@ -1,6 +1,7 @@
 use super::super::whisper_small_wer::FLEURS as WHISPER_FLEURS;
 use super::measurements::WHISPER;
 use super::types::{Gpu, Machine};
+use crate::model_lifecycle::ModelLifecycle;
 use crate::whisper::manager::{MULTILINGUAL_SMALL, MULTILINGUAL_SMALL_SIZE};
 
 pub(super) fn english_only(engine: &str, model: &str) -> bool {
@@ -15,10 +16,11 @@ pub(super) fn speaks(engine: &str, model: &str, language: &str) -> bool {
         .any(|(code, _)| code == language)
 }
 
-/// The order today's auto-select uses: Parakeet by (recommended, accuracy,
-/// speed, smaller), then Whisper by (recommended, accuracy, smaller), or by
-/// speed first on a machine that runs Whisper on the CPU.
-pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
+/// The full local catalog order for one machine, with each row's lifecycle:
+/// Parakeet by (recommended, accuracy, speed, smaller), then Whisper by
+/// (recommended, accuracy, smaller), or by speed first on a machine that runs
+/// Whisper on the CPU.
+fn local_order(machine: Machine) -> Vec<(&'static str, &'static str, ModelLifecycle)> {
     let (os, arch) = match machine {
         Machine::MacAppleSilicon { .. } => ("macos", "aarch64"),
         Machine::MacIntel => ("macos", "x86_64"),
@@ -63,8 +65,34 @@ pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)
     parakeet
         .into_iter()
         .filter(|m| machine.allows_automatic_model("parakeet", m.id))
-        .map(|m| ("parakeet", m.id))
-        .chain(whisper.into_iter().map(|w| ("whisper", w.0)))
+        .map(|m| ("parakeet", m.id, m.lifecycle))
+        .chain(whisper.into_iter().map(|w| {
+            (
+                "whisper",
+                w.0,
+                crate::whisper::manager::lifecycle_for(w.0, os, arch),
+            )
+        }))
+        .collect()
+}
+
+/// The order today's auto-select uses, limited to active rows. Leaving-soon
+/// and retired models are never recommended or offered for download.
+pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
+    local_order(machine)
+        .into_iter()
+        .filter(|(_, _, lifecycle)| lifecycle.is_active())
+        .map(|(engine, model, _)| (engine, model))
+        .collect()
+}
+
+/// Leaving-soon and retired rows in today's order. The router only runs one
+/// as an already-downloaded fallback, never recommends or offers it.
+pub(super) fn retiring_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
+    local_order(machine)
+        .into_iter()
+        .filter(|(_, _, lifecycle)| !lifecycle.is_active())
+        .map(|(engine, model, _)| (engine, model))
         .collect()
 }
 

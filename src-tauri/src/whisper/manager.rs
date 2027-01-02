@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use crate::model_lifecycle::{
+    ModelLifecycle, ModelSuccessor, PARAKEET_ULTRA_SUCCESSOR, WHISPER_TURBO_SUCCESSOR,
+};
+
 mod download;
 #[cfg(test)]
 mod listing_tests;
@@ -55,6 +59,8 @@ pub struct ModelInfo {
     pub speed_score: u8,    // 1-10, 10 being fastest
     pub accuracy_score: u8, // 1-10, 10 being most accurate
     pub recommended: bool,  // Whether this model is recommended
+    pub lifecycle: ModelLifecycle,
+    pub successor: Option<ModelSuccessor>,
 }
 
 impl ModelInfo {
@@ -71,11 +77,26 @@ pub struct WhisperManager {
 
 pub type ActiveDownloads = Mutex<HashMap<String, Arc<AtomicBool>>>;
 
-/// Whether a catalog model is offered in the UI list. Pure so both platforms are testable.
-/// Only Apple Silicon Macs hide Small (English), because Parakeet covers that tier
-/// there; Intel Macs have no Parakeet and keep it listed.
-pub(crate) fn is_model_listed(name: &str, downloaded: bool, os: &str, arch: &str) -> bool {
-    !((os, arch) == ("macos", "aarch64") && name == "small.en" && !downloaded)
+/// Lifecycle of a Whisper catalog model on one platform. Pure so both platforms
+/// are testable. Only Apple Silicon Macs retire Small (English) and leave Base
+/// (English) soon, because Parakeet covers that tier there; Intel Macs have no
+/// Parakeet and keep both listed. Large v3 leaves soon everywhere.
+pub(crate) fn lifecycle_for(name: &str, os: &str, arch: &str) -> ModelLifecycle {
+    match name {
+        "large-v3" => ModelLifecycle::LeavingSoon,
+        "base.en" if (os, arch) == ("macos", "aarch64") => ModelLifecycle::LeavingSoon,
+        "small.en" if (os, arch) == ("macos", "aarch64") => ModelLifecycle::Retired,
+        _ => ModelLifecycle::Active,
+    }
+}
+
+/// The replacement offered for a leaving-soon Whisper model on one platform.
+pub(crate) fn successor_for(name: &str, os: &str, arch: &str) -> Option<ModelSuccessor> {
+    match name {
+        "large-v3" => Some(WHISPER_TURBO_SUCCESSOR),
+        "base.en" if (os, arch) == ("macos", "aarch64") => Some(PARAKEET_ULTRA_SUCCESSOR),
+        _ => None,
+    }
 }
 
 /// The file in the models folder that holds `model`.
@@ -106,7 +127,7 @@ impl WhisperManager {
         Self::new_for_platform(models_dir, std::env::consts::OS, std::env::consts::ARCH)
     }
 
-    fn new_for_platform(models_dir: PathBuf, os: &str, arch: &str) -> Self {
+    pub(crate) fn new_for_platform(models_dir: PathBuf, os: &str, arch: &str) -> Self {
         let mut models = HashMap::new();
 
         // Define available models from the pinned Hugging Face whisper.cpp snapshot.
@@ -129,6 +150,8 @@ impl WhisperManager {
                 speed_score: 8,    // Very fast
                 accuracy_score: 5, // Basic accuracy
                 recommended: false,
+                lifecycle: lifecycle_for("base.en", os, arch),
+                successor: successor_for("base.en", os, arch),
             },
         );
 
@@ -146,6 +169,8 @@ impl WhisperManager {
                 speed_score: 2,    // Slowest
                 accuracy_score: 9, // Best accuracy
                 recommended: true, // Recommended model
+                lifecycle: lifecycle_for("large-v3", os, arch),
+                successor: successor_for("large-v3", os, arch),
             },
         );
 
@@ -165,6 +190,8 @@ impl WhisperManager {
                 speed_score: 7,    // Fast for English-only
                 accuracy_score: 6, // Good accuracy for English
                 recommended: false,
+                lifecycle: lifecycle_for("small.en", os, arch),
+                successor: successor_for("small.en", os, arch),
             },
         );
 
@@ -183,6 +210,8 @@ impl WhisperManager {
                     speed_score: 7,
                     accuracy_score: 6,
                     recommended: false,
+                    lifecycle: ModelLifecycle::Active,
+                    successor: None,
                 },
             );
         }
@@ -287,20 +316,12 @@ impl WhisperManager {
         self.models.clone()
     }
 
-    /// Catalog entries to show in the model list. On Apple Silicon Macs, Whisper
-    /// small.en is hidden unless already downloaded (Parakeet covers that tier);
-    /// Intel Macs and Windows list every entry.
+    /// Catalog entries to show in the model list: active rows for everyone,
+    /// leaving-soon and retired rows only when complete files are installed.
     pub fn get_listed_models(&self) -> HashMap<String, ModelInfo> {
         self.models
             .iter()
-            .filter(|(name, info)| {
-                is_model_listed(
-                    name,
-                    info.downloaded,
-                    std::env::consts::OS,
-                    std::env::consts::ARCH,
-                )
-            })
+            .filter(|(_, info)| info.lifecycle.listed(info.downloaded))
             .map(|(name, info)| (name.clone(), info.clone()))
             .collect()
     }
@@ -496,6 +517,8 @@ impl WhisperManager {
                 speed_score: 8,
                 accuracy_score: 5,
                 recommended: false,
+                lifecycle: ModelLifecycle::Active,
+                successor: None,
             },
         );
 
@@ -511,6 +534,8 @@ impl WhisperManager {
                 speed_score: 2,
                 accuracy_score: 9,
                 recommended: true,
+                lifecycle: ModelLifecycle::Active,
+                successor: None,
             },
         );
 
