@@ -1,7 +1,7 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use super::{
-    cohere_pin_install, cohere_update_size, fluid_audio_model_dir, model_files_complete,
-    CoherePinInstall,
+    cohere_installed_size_for_install, cohere_pin_install, cohere_update_size,
+    fluid_audio_model_dir, model_files_complete, CoherePinInstall,
 };
 use super::{ParakeetManager, PreloadOutcome};
 use crate::parakeet::models::AVAILABLE_MODELS;
@@ -344,6 +344,37 @@ fn cohere_current_and_legacy_manifests_both_count_as_complete() {
         CoherePinInstall::Current
     );
     assert!(model_files_complete(&model_dir, &definition));
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn cohere_installed_size_reports_the_generation_on_disk() {
+    let definition = dual_manifest_definition();
+    assert_eq!(
+        cohere_installed_size_for_install(CoherePinInstall::Current, &definition),
+        20
+    );
+    assert_eq!(
+        cohere_installed_size_for_install(CoherePinInstall::Earlier, &definition),
+        18
+    );
+    assert_eq!(
+        cohere_installed_size_for_install(CoherePinInstall::Missing, &definition),
+        123_456
+    );
+
+    let nano = AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == "cohere-transcribe-2-nano-8bit")
+        .expect("Cohere Nano definition");
+    assert_eq!(
+        cohere_installed_size_for_install(CoherePinInstall::Earlier, nano),
+        529_794_507
+    );
+    assert_eq!(
+        cohere_installed_size_for_install(CoherePinInstall::Current, nano),
+        509_944_000
+    );
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]

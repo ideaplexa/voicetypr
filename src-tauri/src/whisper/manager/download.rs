@@ -68,6 +68,7 @@ impl WhisperManager {
                         model_info.name
                     );
                     Self::verify_model_checksum(model_info, output_path).await?;
+                    super::turbo::retire_legacy_after_swap(model_info, models_dir);
                     return Ok(());
                 }
 
@@ -192,6 +193,7 @@ impl WhisperManager {
         }
 
         super::turbo::remove_unusable_legacy(model_info, models_dir);
+        super::turbo::retire_legacy_after_swap(model_info, models_dir);
 
         // Also sync the parent directory to ensure directory entry is visible
         if let Some(parent) = output_path.parent() {

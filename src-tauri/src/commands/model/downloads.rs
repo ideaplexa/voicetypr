@@ -182,7 +182,7 @@ pub async fn download_model(
             ModelEngine::Whisper => {
                 let (model_info, output_path, models_dir) = {
                     let manager = whisper_state.read().await;
-                    let (model_info, output_path) = manager.get_model_info(&model_name)?;
+                    let (model_info, output_path) = manager.get_download_info(&model_name)?;
                     (model_info, output_path, manager.models_dir())
                 };
 

@@ -53,16 +53,23 @@ pub async fn get_model_status(app: tauri::AppHandle) -> Result<ModelStatusRespon
 fn collect_model_status(app: &AppHandle) -> ModelStatusResponse {
     log::debug!("[GET_MODEL_STATUS] Refreshing downloaded status...");
 
-    let whisper_models_map = {
+    let whisper_models: Vec<_> = {
         let whisper_state = app.state::<RwLock<WhisperManager>>();
         let mut manager = whisper_state.blocking_write();
         manager.refresh_downloaded_status();
-        manager.get_listed_models()
+        let listed = manager.get_listed_models();
+        listed
+            .into_iter()
+            .map(|(name, info)| {
+                let update_size = manager.update_size(&name);
+                (name, info, update_size)
+            })
+            .collect()
     };
 
-    let mut models: Vec<UnifiedModelInfo> = whisper_models_map
+    let mut models: Vec<UnifiedModelInfo> = whisper_models
         .into_iter()
-        .map(|(name, info)| convert_whisper_model(name, info))
+        .map(|(name, info, update_size)| convert_whisper_model(name, info, update_size))
         .collect();
 
     let parakeet_manager = app.state::<ParakeetManager>();
@@ -120,7 +127,11 @@ pub async fn get_parakeet_vocabulary_status(
     }
 }
 
-fn convert_whisper_model(name: String, info: ModelInfo) -> UnifiedModelInfo {
+fn convert_whisper_model(
+    name: String,
+    info: ModelInfo,
+    update_size: Option<u64>,
+) -> UnifiedModelInfo {
     UnifiedModelInfo {
         name,
         display_name: info.display_name.clone(),
@@ -139,7 +150,7 @@ fn convert_whisper_model(name: String, info: ModelInfo) -> UnifiedModelInfo {
         runtime: None,
         gpu_controls_available: cfg!(target_os = "windows"),
         available_models: None,
-        update_size: None,
+        update_size,
     }
 }
 

@@ -223,6 +223,17 @@ impl OnnxModel {
         (self.installed(root) == Installed::Earlier).then(|| self.size())
     }
 
+    /// Bytes the verified install takes on disk: the earlier export's files
+    /// when that is what is installed, otherwise the current download size.
+    pub fn size_for_install(&self, installed: Installed) -> u64 {
+        match installed {
+            Installed::Earlier => self
+                .earlier
+                .map_or_else(|| self.size(), |earlier| total_size(earlier.files)),
+            Installed::Current | Installed::Missing => self.size(),
+        }
+    }
+
     // Recovery compares a backup with the current pin when there is one; an
     // earlier revision is accepted by its marker and non-empty files.
     fn recovery_manifest(&self) -> Manifest<'static> {
@@ -474,6 +485,11 @@ mod tests {
         // The istupakov folder keeps working, with IdeaPlexa's build offered as the update.
         assert_eq!(V3.installed(temp.path()), Installed::Earlier);
         assert_eq!(V3.update_size(temp.path()), Some(948_100_165));
+        // An earlier install is reported at the bytes it actually takes on disk.
+        assert_eq!(V3.size_for_install(Installed::Earlier), 670_479_942);
+        assert_eq!(V3.size_for_install(Installed::Current), 948_100_165);
+        assert_eq!(V3.size_for_install(Installed::Missing), 948_100_165);
+        assert_eq!(ULTRA.size_for_install(Installed::Earlier), 948_100_405);
         assert_eq!(ULTRA.installed(temp.path()), Installed::Missing);
         assert!(ULTRA.is_available());
     }

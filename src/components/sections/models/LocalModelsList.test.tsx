@@ -199,6 +199,21 @@ describe("local delivery labels", () => {
     expect(screen.getByText(facts("Realtime · 99 languages · 1.6 GB"))).toBeInTheDocument();
   });
 
+  it("offers the 8-bit Turbo swap as a smaller version that frees space", async () => {
+    const onDownload = list({
+      ...whisper,
+      size: 1_624_555_275,
+      update_size: 874_188_075,
+    });
+    expect(
+      screen.getByText("Smaller version available (874 MB, frees ~750 MB)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/more accurate/)).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Switch to 874 MB" });
+    await userEvent.click(button);
+    expect(onDownload).toHaveBeenCalledWith("large-v3-turbo");
+  });
+
   it("labels native macOS Parakeet rows as realtime", () => {
     list(macParakeet);
     expect(screen.getByText(facts("Realtime · 25 languages · 948 MB"))).toBeInTheDocument();

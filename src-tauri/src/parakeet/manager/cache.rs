@@ -168,6 +168,24 @@ pub(super) fn cohere_update_size_for_install(
         .map(|pin| pin.files.iter().map(|file| file.size).sum())
 }
 
+/// Bytes on disk for the Cohere generation that is actually installed; the
+/// catalog estimate only stands in when nothing is installed.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn cohere_installed_size_for_install(
+    install: CoherePinInstall,
+    definition: &ParakeetModelDefinition,
+) -> u64 {
+    let files = match install {
+        CoherePinInstall::Current => definition.pin.map(|pin| pin.files),
+        CoherePinInstall::Earlier => definition.legacy_pin.map(|pin| pin.files),
+        CoherePinInstall::Missing => None,
+    };
+    files.map_or(definition.estimated_size, |files| {
+        files.iter().map(|file| file.size).sum()
+    })
+}
+
 /// Bytes offered when the directory holds only an earlier verified generation.
 /// Models without a declared legacy pin have nothing to update from and keep
 /// reporting `None`.

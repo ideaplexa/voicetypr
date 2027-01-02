@@ -16,7 +16,7 @@ use crate::parakeet::sidecar::{
 };
 
 #[cfg(target_os = "macos")]
-use super::cache::cohere_update_size_for_install;
+use super::cache::{cohere_installed_size_for_install, cohere_update_size_for_install};
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use super::cache::{
     cohere_pin_install, fluid_audio_model_dir, model_files_complete, CoherePinInstall,
@@ -43,30 +43,43 @@ impl ParakeetManager {
     pub(crate) fn list_models_for_selection(&self, _selected: &str) -> Vec<ParakeetModelStatus> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
+            use crate::parakeet::onnx::download::Installed;
+
             let root = self.onnx_root();
             return crate::parakeet::models::catalog_for_platform("windows", "x86_64")
                 .into_iter()
-                .map(|definition| ParakeetModelStatus {
-                    name: definition.id.to_string(),
-                    display_name: definition.display_name.to_string(),
-                    size: definition.estimated_size,
-                    url: crate::parakeet::onnx::download::model(definition.id)
-                        .and_then(|model| model.page_url())
-                        .unwrap_or_default(),
-                    sha256: String::new(),
-                    downloaded: self.is_onnx_downloaded(definition.id),
-                    update_size: crate::parakeet::onnx::download::model(definition.id)
-                        .and_then(|model| model.update_size(&root)),
-                    speed_score: definition.speed_score,
-                    accuracy_score: definition.accuracy_score,
-                    recommended: definition.recommended,
-                    engine: "parakeet".to_string(),
-                    supported_languages: definition
-                        .languages
-                        .iter()
-                        .map(|s| (*s).to_string())
-                        .collect(),
-                    runtime: "onnx".to_string(),
+                .map(|definition| {
+                    let onnx = crate::parakeet::onnx::download::model(definition.id);
+                    let installed = onnx.map(|model| model.installed(&root));
+                    let downloaded =
+                        installed.is_some_and(|installed| installed != Installed::Missing);
+                    let size = match (onnx, installed) {
+                        (Some(model), Some(installed)) => model.size_for_install(installed),
+                        _ => definition.estimated_size,
+                    };
+                    let update_size = match (onnx, installed) {
+                        (Some(model), Some(Installed::Earlier)) => Some(model.size()),
+                        _ => None,
+                    };
+                    ParakeetModelStatus {
+                        name: definition.id.to_string(),
+                        display_name: definition.display_name.to_string(),
+                        size,
+                        url: onnx.and_then(|model| model.page_url()).unwrap_or_default(),
+                        sha256: String::new(),
+                        downloaded,
+                        update_size,
+                        speed_score: definition.speed_score,
+                        accuracy_score: definition.accuracy_score,
+                        recommended: definition.recommended,
+                        engine: "parakeet".to_string(),
+                        supported_languages: definition
+                            .languages
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect(),
+                        runtime: "onnx".to_string(),
+                    }
                 })
                 .chain(self.nano_cpu_status())
                 .collect();
@@ -85,7 +98,8 @@ impl ParakeetManager {
             get_available_models()
                 .into_iter()
                 .filter_map(|definition| {
-                    let (downloaded, update_size) = self.model_catalog_install_state(definition);
+                    let (downloaded, update_size, size) =
+                        self.model_catalog_install_state(definition);
                     // Keep the definition resolvable for existing selections and reinstalls.
                     if !definition
                         .kind
@@ -100,7 +114,7 @@ impl ParakeetManager {
                     Some(ParakeetModelStatus {
                         name: definition.id.to_string(),
                         display_name: definition.display_name.to_string(),
-                        size: definition.estimated_size,
+                        size,
                         url: format!("https://huggingface.co/{}", definition.repo_id),
                         sha256: String::new(),
                         downloaded,
@@ -273,9 +287,9 @@ impl ParakeetManager {
     fn model_catalog_install_state(
         &self,
         definition: &ParakeetModelDefinition,
-    ) -> (bool, Option<u64>) {
+    ) -> (bool, Option<u64>, u64) {
         let Some(home) = dirs::home_dir() else {
-            return (false, None);
+            return (false, None, definition.estimated_size);
         };
         let fluid_audio_model_path = fluid_audio_model_dir(&home, definition);
         if definition.kind.is_cohere() {
@@ -295,14 +309,15 @@ impl ParakeetManager {
                     trace!("Found complete FluidAudio model for {}", definition.id);
                 }
                 let update_size = cohere_update_size_for_install(install, definition);
-                return (downloaded, update_size);
+                let size = cohere_installed_size_for_install(install, definition);
+                return (downloaded, update_size, size);
             }
         }
         let downloaded = model_files_complete(&fluid_audio_model_path, definition);
         if downloaded {
             trace!("Found complete FluidAudio model for {}", definition.id);
         }
-        (downloaded, None)
+        (downloaded, None, definition.estimated_size)
     }
 
     /// Check if a Parakeet model is available.

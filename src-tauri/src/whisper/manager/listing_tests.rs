@@ -45,15 +45,21 @@ fn moi_1533_t1_small_catalog_is_pinned_and_windows_x64_only() {
 
 #[test]
 fn macos_hides_small_en_unless_downloaded() {
-    assert!(!is_model_listed("small.en", false, true));
-    assert!(is_model_listed("small.en", true, true));
-    assert!(is_model_listed("base.en", false, true));
+    assert!(!is_model_listed("small.en", false, "macos", "aarch64"));
+    assert!(is_model_listed("small.en", true, "macos", "aarch64"));
+    assert!(is_model_listed("base.en", false, "macos", "aarch64"));
 }
 
 #[test]
 fn windows_always_lists_small_en() {
-    assert!(is_model_listed("small.en", false, false));
-    assert!(is_model_listed("small.en", true, false));
+    assert!(is_model_listed("small.en", false, "windows", "x86_64"));
+    assert!(is_model_listed("small.en", true, "windows", "x86_64"));
+}
+
+#[test]
+fn intel_mac_lists_small_en_because_parakeet_is_unavailable() {
+    assert!(is_model_listed("small.en", false, "macos", "x86_64"));
+    assert!(is_model_listed("small.en", true, "macos", "x86_64"));
 }
 
 #[test]
@@ -61,7 +67,10 @@ fn listed_models_follow_platform_for_undownloaded_small_en() {
     let dir = tempfile::tempdir().unwrap();
     let manager = WhisperManager::new(dir.path().to_path_buf());
     let listed = manager.get_listed_models();
-    assert_eq!(listed.contains_key("small.en"), !cfg!(target_os = "macos"));
+    assert_eq!(
+        listed.contains_key("small.en"),
+        !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    );
     assert!(manager.get_models_status().contains_key("small.en"));
 }
 
@@ -182,4 +191,226 @@ fn installing_the_8_bit_turbo_clears_only_unusable_f16_leftovers() {
     let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
     turbo::remove_unusable_legacy(&q8, dir.path());
     assert!(dir.path().join(F16_FILE).exists());
+}
+
+#[test]
+fn turbo_update_size_is_offered_only_for_a_legacy_f16_install() {
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    let manager = manager_in(&dir);
+    assert_eq!(manager.update_size("large-v3-turbo"), Some(Q8_SIZE));
+    assert_eq!(manager.get_listed_models()["large-v3-turbo"].size, F16_SIZE);
+
+    for files in [&[(Q8_FILE, Q8_SIZE)][..], &[], &[(F16_FILE, 1_000)]] {
+        let dir = turbo_folder(files);
+        assert_eq!(manager_in(&dir).update_size("large-v3-turbo"), None);
+    }
+
+    // Both files: f16 still serves Turbo, so the swap that frees it is offered.
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)]);
+    assert_eq!(
+        manager_in(&dir).update_size("large-v3-turbo"),
+        Some(Q8_SIZE)
+    );
+}
+
+#[test]
+fn updating_a_legacy_f16_turbo_targets_the_8_bit_file() {
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    let manager = manager_in(&dir);
+    let (info, path) = manager.get_download_info("large-v3-turbo").unwrap();
+    assert_eq!((info.size, path), (Q8_SIZE, dir.path().join(Q8_FILE)));
+    assert!(info.url.ends_with("/ggml-large-v3-turbo-q8_0.bin"));
+    assert!(info.sha256.starts_with("317eb69c"));
+}
+
+#[test]
+fn retiring_the_legacy_file_lets_turbo_resolve_to_the_8_bit_file() {
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)]);
+    let f16 = manager_in(&dir).get_model_info("large-v3-turbo").unwrap().0;
+    turbo::retire_legacy_after_swap(&f16, dir.path());
+    assert!(dir.path().join(F16_FILE).exists());
+
+    let q8 = turbo::catalog_entry();
+    turbo::retire_legacy_after_swap(&q8, dir.path());
+    assert!(!dir.path().join(F16_FILE).exists());
+    let manager = manager_in(&dir);
+    let listed = &manager.get_listed_models()["large-v3-turbo"];
+    assert!(listed.downloaded);
+    assert_eq!(listed.size, Q8_SIZE);
+    assert_eq!(manager.update_size("large-v3-turbo"), None);
+    assert_eq!(
+        manager.get_model_path("large-v3-turbo"),
+        Some(dir.path().join(Q8_FILE))
+    );
+}
+
+fn swap_model_info(url: String, sha256: String, size: u64) -> ModelInfo {
+    let mut info = turbo::catalog_entry();
+    info.size = size;
+    info.url = url;
+    info.sha256 = sha256;
+    info
+}
+
+fn swap_body() -> Vec<u8> {
+    vec![7u8; 10 * 1024 * 1024]
+}
+
+#[tokio::test]
+async fn swapping_to_the_8_bit_file_removes_f16_only_after_verification() {
+    use sha2::{Digest, Sha256};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let body = swap_body();
+    let sha256 = format!("{:x}", Sha256::digest(&body));
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/ggml-large-v3-turbo-q8_0.bin"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body.clone()))
+        .mount(&server)
+        .await;
+    let model = swap_model_info(
+        format!("{}/ggml-large-v3-turbo-q8_0.bin", server.uri()),
+        sha256,
+        body.len() as u64,
+    );
+    let output = dir.path().join(Q8_FILE);
+    WhisperManager::download_model_file(
+        &model,
+        &output,
+        &dir.path().to_path_buf(),
+        None,
+        |_, _| assert!(dir.path().join(F16_FILE).exists()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), body);
+    assert!(!dir.path().join(F16_FILE).exists());
+    assert!(!dir.path().join("large-v3-turbo.bin.partial").exists());
+}
+
+#[tokio::test]
+async fn a_failed_turbo_swap_leaves_the_f16_file_working() {
+    use sha2::{Digest, Sha256};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let body = swap_body();
+    let sha256 = format!("{:x}", Sha256::digest(&body));
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/ggml-large-v3-turbo-q8_0.bin"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let model = swap_model_info(
+        format!("{}/ggml-large-v3-turbo-q8_0.bin", server.uri()),
+        sha256,
+        body.len() as u64,
+    );
+    let error = WhisperManager::download_model_file(
+        &model,
+        &dir.path().join(Q8_FILE),
+        &dir.path().to_path_buf(),
+        None,
+        |_, _| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(!error.is_empty());
+    assert_eq!(
+        std::fs::metadata(dir.path().join(F16_FILE)).unwrap().len(),
+        F16_SIZE
+    );
+    assert!(!dir.path().join(Q8_FILE).exists());
+    assert!(!dir.path().join("large-v3-turbo-q8_0.bin.partial").exists());
+    let manager = manager_in(&dir);
+    assert!(manager.get_models_status()["large-v3-turbo"].downloaded);
+    assert_eq!(
+        manager.get_model_path("large-v3-turbo"),
+        Some(dir.path().join(F16_FILE))
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_turbo_swap_leaves_the_f16_file_working() {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let body = swap_body();
+    let sha256 = format!("{:x}", Sha256::digest(&body));
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/ggml-large-v3-turbo-q8_0.bin"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body.clone()))
+        .mount(&server)
+        .await;
+    let model = swap_model_info(
+        format!("{}/ggml-large-v3-turbo-q8_0.bin", server.uri()),
+        sha256,
+        body.len() as u64,
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let active: ActiveDownloads = Mutex::new(HashMap::from([(
+        "large-v3-turbo".to_string(),
+        Arc::clone(&cancel),
+    )]));
+    let error = WhisperManager::download_model_file(
+        &model,
+        &dir.path().join(Q8_FILE),
+        &dir.path().to_path_buf(),
+        Some(&active),
+        |downloaded, total| {
+            if downloaded == total {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert_eq!(
+        std::fs::metadata(dir.path().join(F16_FILE)).unwrap().len(),
+        F16_SIZE
+    );
+    assert!(!dir.path().join(Q8_FILE).exists());
+    assert!(!dir.path().join("large-v3-turbo-q8_0.bin.partial").exists());
+    let manager = manager_in(&dir);
+    assert_eq!(
+        manager.get_model_path("large-v3-turbo"),
+        Some(dir.path().join(F16_FILE))
+    );
+}
+
+#[tokio::test]
+async fn an_existing_verified_8_bit_file_finishes_the_swap() {
+    use sha2::{Digest, Sha256};
+
+    let body = swap_body();
+    let sha256 = format!("{:x}", Sha256::digest(&body));
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    std::fs::write(dir.path().join(Q8_FILE), &body).unwrap();
+    let model = swap_model_info(
+        "http://127.0.0.1:9/should-not-download.bin".to_string(),
+        sha256,
+        body.len() as u64,
+    );
+    WhisperManager::download_model_file(
+        &model,
+        &dir.path().join(Q8_FILE),
+        &dir.path().to_path_buf(),
+        None,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(dir.path().join(Q8_FILE).exists());
+    assert!(!dir.path().join(F16_FILE).exists());
 }
