@@ -24,7 +24,7 @@ import {
 import { ActiveSourceCard, type ActiveSourceStatus } from "./models/ActiveSourceCard";
 import { cloudCapabilityLabel } from "./models/cloudCapabilities";
 import { CloudApiKeyModal, CloudProvidersPanel } from "./models/CloudProvidersBlock";
-import { TinyAsrPacks } from "@/components/sections/models/TinyAsrPacks";
+import { useTinyAsrPacks } from "@/components/sections/models/useTinyAsrPacks";
 import { LocalModelsPanel } from "./models/LocalModelsPanel";
 import { localModelSize } from "@/components/sections/models/LocalModelsList";
 import { LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
@@ -65,6 +65,7 @@ export function ModelsSection({
   const { refreshSettings, settings } = useSettings();
   const modelManagementContext = useOptionalModelManagementContext();
   const modelsByName = useMemo(() => Object.fromEntries(models), [models]);
+  const tinyasr = useTinyAsrPacks(Boolean(modelsByName.tinyasr), refreshModels);
   const selectedModel = currentModel ? modelsByName[currentModel] : undefined;
   const { policy, loaded: policyLoaded } = useEnterprisePolicy();
   const remotes = useRemoteServers({
@@ -211,9 +212,7 @@ export function ModelsSection({
   const dismiss = { label: "Got it", secondary: true, run: () => { setUndoProblem(null); engineSwitch.dismiss(); } };
   const startRecommendedDownload = (target: { engine: string; model: string }) => {
     if (target.engine === "tinyasr") {
-      return invoke("change_tinyasr_pack", { id: target.model, download: true }).then(() => {
-        void refreshModels();
-      });
+      return tinyasr.change(target.model, true);
     }
     if (currentDownloadProgress(target.model) === undefined && !verifyingModels.has(target.model)) {
       return onDownload(target.model);
@@ -444,7 +443,8 @@ export function ModelsSection({
         {sourceFilter === "local" ? (
           <>
             <LocalModelsPanel
-              models={local.filter(([, model]) => model.engine !== "tinyasr")}
+              models={local}
+              tinyasr={tinyasr}
               recommendation={recommendation}
               recommendationHeading={recommendationHeading}
               value={trackedSource === "local" ? (activeModel ?? "") : ""}
@@ -467,14 +467,6 @@ export function ModelsSection({
               nanoMetalPilot={settings?.labs_own_nano_metal ?? false}
               isLoading={isLoading}
             />
-            {modelsByName.tinyasr && (
-              <TinyAsrPacks
-                active={trackedSource === "local" && activeModel === "tinyasr"}
-                language={language.languageValue}
-                select={() => selectModel("tinyasr")}
-                refresh={refreshModels}
-              />
-            )}
           </>
         ) : null}
         {sourceFilter === "cloud" ? (
