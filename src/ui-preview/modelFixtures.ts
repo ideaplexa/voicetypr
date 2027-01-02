@@ -1,3 +1,4 @@
+import type { Pack } from "@/components/sections/models/useTinyAsrPacks";
 import type { ModelInfo } from "@/types";
 
 const PARAKEET_LANGUAGES: Record<string, readonly string[]> = {
@@ -23,7 +24,7 @@ export const demoModels: ModelInfo[] = [
     ["cohere-transcribe-2-8bit", "Cohere Transcribe 2 (8-bit)", "parakeet", false, false, 2_262_420_058, 6, 10],
     ["base.en", "Base (English)", "whisper", false, true, 147_964_211, 8, 5],
     ["small.en", "Small (English)", "whisper", false, false, 487_614_201, 7, 6],
-    ["large-v3-turbo", "Large v3 Turbo", "whisper", false, false, 1_624_555_275, 7, 9],
+    ["large-v3-turbo", "Large v3 Turbo", "whisper", false, false, 874_188_075, 7, 9],
     ["large-v3", "Large v3", "whisper", false, false, 3_095_033_483, 2, 9],
   ] as const).map(([name, display_name, engine, recommended, downloaded, size, speed_score, accuracy_score]): ModelInfo => ({
     name,
@@ -41,6 +42,22 @@ export const demoModels: ModelInfo[] = [
     // As the Parakeet catalog lists them (parakeet/models.rs); Whisper sends none.
     ...(engine === "parakeet" ? { supported_languages: [...PARAKEET_LANGUAGES[name]] } : {}),
   })),
+  // TinyASR is one model whose packs install one by one (tinyasr/manager.rs `model_info`).
+  {
+    name: "tinyasr",
+    display_name: "TinyASR",
+    engine: "tinyasr",
+    kind: "local",
+    recommended: false,
+    downloaded: true,
+    requires_setup: false,
+    size: 53_900_000,
+    url: "",
+    sha256: "",
+    speed_score: 0,
+    accuracy_score: 0,
+    supported_languages: ["auto", "bn"],
+  },
   // Curated API models mirror the backend catalogs in src-tauri/src/cloud_stt/mod.rs.
   ...([
     ["soniox", "Soniox", [["stt-async-v6", "Soniox v6"]]],
@@ -62,3 +79,18 @@ export const demoModels: ModelInfo[] = [
     available_models: models.map(([id, modelName]) => ({ id, display_name: modelName })),
   })),
 ];
+
+export const demoTinyAsrPacks: Pack[] = (
+  [
+    ["bn", ["bn"], 35_834_382, 48_100_000],
+    ["en-ru-uk", ["en", "ru", "uk"], 33_000_000, 0],
+    ["en-es-it-pt", ["en", "es", "it", "pt"], 32_000_000, 0],
+    ["hi-mr-ur", ["hi", "mr", "ur"], 35_000_000, 0],
+  ] as const
+).map(([id, codes, downloadBytes, diskBytes]) => ({
+  id,
+  languages: [...codes],
+  downloadBytes: diskBytes ? 0 : downloadBytes,
+  diskBytes,
+  installed: diskBytes > 0,
+}));

@@ -1,5 +1,5 @@
 import type { Step } from "@/components/onboarding/onboardingTypes";
-import { demoModels } from "@/ui-preview/modelFixtures";
+import { demoModels, demoTinyAsrPacks } from "@/ui-preview/modelFixtures";
 import { createUsageFixture } from "@/ui-preview/usageFixture";
 import { DEFAULT_PILL_INDICATOR_MODE, type AppSettings, type LicenseStatus, type TranscriptionHistory } from "@/types";
 import { defaultWritingSettings, type DictionaryPack, type WritingSettings } from "@/types/writing";
@@ -322,7 +322,7 @@ export function createFixtures(options: PreviewOptions) {
       })
     : options.onboarding
     ? demoModels.map((model) => {
-        if (model.name !== "parakeet-tdt-0.6b-v3") return model;
+        if (model.name !== "parakeet-tdt-0.6b-v3") return model.engine === "tinyasr" ? { ...model, downloaded: false } : model;
         return options.platform === "macos"
           ? {
               ...model,
@@ -481,7 +481,7 @@ export function createFixtures(options: PreviewOptions) {
     check_license_status: license,
     revalidate_license: license,
     start_trial: { status: "trial", trial_days_left: 7, expires_at: "2026-11-24T12:00:00Z" } satisfies LicenseStatus,
-    get_model_status: { models: onboardingModels },
+    get_model_status: { models: onboardingModels }, tinyasr_packs: demoTinyAsrPacks,
     get_recognition_availability_snapshot: {
       whisper_available: false,
       parakeet_available: true,

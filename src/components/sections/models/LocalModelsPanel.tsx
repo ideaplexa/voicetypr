@@ -7,6 +7,8 @@ import { ChevronDown, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { getModelDisplayName } from "@/lib/model-display";
 import { LocalModelRow } from "./LocalModelsList";
+import { TinyAsrRow } from "./TinyAsrRow";
+import type { TinyAsrPacksState } from "./useTinyAsrPacks";
 import type { LocalModelActions, ModelEntry } from "./types";
 
 interface LocalModelsPanelProps extends LocalModelActions {
@@ -21,6 +23,7 @@ interface LocalModelsPanelProps extends LocalModelActions {
   failedModel?: string | null;
   dictationLanguage?: string;
   isLoading?: boolean;
+  tinyasr: TinyAsrPacksState;
 }
 
 function ModelSection({
@@ -69,20 +72,24 @@ export function LocalModelsPanel({
   value,
   onValueChange,
   isLoading,
+  tinyasr,
   ...rowActions
 }: LocalModelsPanelProps) {
   const [query, setQuery] = useState("");
   const nothingDownloaded = !models.some(([, model]) => model.downloaded && !model.requires_setup);
   // Collapsed by default once anything is downloaded; the user's choice wins.
   const [toggled, setToggled] = useState<boolean | null>(null);
-  const open = toggled ?? nothingDownloaded;
+  // A selected TinyASR with no packs needs its drawer in view.
+  const needsPacks = value === "tinyasr" && models.some(([name, model]) => name === value && !model.downloaded);
+  const open = toggled ?? (nothingDownloaded || needsPacks);
 
   const currentEntry = value ? models.find(([name]) => name === value) : undefined;
-  const recommendedEntry = recommendation
-    ? models.find(([name]) => name === recommendation.model)
-    : undefined;
+  // TinyASR's packs share one row: a recommended pack recommends that row.
+  const recommendedModel = recommendation?.engine === "tinyasr" ? "tinyasr" : recommendation?.model;
+  const recommendedEntry = models.find(([name]) => name === recommendedModel);
   const recommendedName = recommendedEntry?.[0];
-  const benefit = recommendedEntry
+  // TinyASR has no scores to compare.
+  const benefit = recommendedEntry && recommendedName !== "tinyasr" && currentEntry?.[0] !== "tinyasr"
     ? upgradeBenefit(recommendedEntry, currentEntry, models)
     : null;
   const downloadedEntries = models.filter(
@@ -104,6 +111,31 @@ export function LocalModelsPanel({
   const searching = query.trim().length > 0;
   const panelOpen = open || searching;
 
+  const row = ([name, model]: ModelEntry, recommended?: { why?: string }) =>
+    name === "tinyasr" ? (
+      <TinyAsrRow
+        key={name}
+        model={model}
+        tinyasr={tinyasr}
+        currentModel={rowActions.currentModel}
+        activeRemoteServer={rowActions.activeRemoteServer}
+        loadingModel={rowActions.loadingModel}
+        failedModel={rowActions.failedModel}
+        dictationLanguage={rowActions.dictationLanguage}
+        recommendedPack={recommended ? recommendation?.model : undefined}
+        primary={Boolean(recommended)}
+      />
+    ) : (
+      <LocalModelRow
+        key={name}
+        name={name}
+        model={model}
+        why={recommended?.why}
+        primary={Boolean(recommended)}
+        {...rowActions}
+      />
+    );
+
   return (
     <RadioGroup
       aria-label="Local models"
@@ -113,22 +145,14 @@ export function LocalModelsPanel({
     >
       {recommendedEntry ? (
         <ModelSection label={recommendationHeading ?? "Recommended for you"}>
-          <LocalModelRow
-            name={recommendedEntry[0]}
-            model={recommendedEntry[1]}
-            why={benefit ?? undefined}
-            primary
-            {...rowActions}
-          />
+          {row(recommendedEntry, { why: benefit ?? undefined })}
         </ModelSection>
       ) : null}
 
       {downloadedEntries.length > 0 ? (
         <ModelSection label="Downloaded">
           <div className="divide-y divide-border">
-            {downloadedEntries.map(([name, model]) => (
-              <LocalModelRow key={name} name={name} model={model} {...rowActions} />
-            ))}
+            {downloadedEntries.map((entry) => row(entry))}
           </div>
         </ModelSection>
       ) : null}
@@ -173,9 +197,7 @@ export function LocalModelsPanel({
           </div>
           <CollapsibleContent keepMounted={false}>
             <div className="divide-y divide-border border-t border-border">
-              {filteredRest.map(([name, model]) => (
-                <LocalModelRow key={name} name={name} model={model} {...rowActions} />
-              ))}
+              {filteredRest.map((entry) => row(entry))}
               {searching && filteredRest.length === 0 ? (
                 <p className="px-4 py-3 text-sm text-muted-foreground">
                   No models match “{query.trim()}”.
