@@ -22,6 +22,7 @@ export function languageReadinessRows({
   modelsByName,
   languageStatus,
   tinyasr,
+  remote,
 }: {
   spokenLanguages: readonly string[];
   currentModel?: string;
@@ -29,7 +30,17 @@ export function languageReadinessRows({
   modelsByName: Record<string, ModelInfo>;
   languageStatus: LanguageStatus | null;
   tinyasr: TinyAsrPacksState;
+  /** Set while another computer is the active source: it handles every spoken language. */
+  remote?: { label: string; ready: boolean };
 }): LanguageReadinessRow[] {
+  if (remote) {
+    return spokenLanguages.map((code) => ({
+      code,
+      name: displayLanguageName(code),
+      handler: remote.label,
+      ready: remote.ready,
+    }));
+  }
   const engine = (selectedModel?.engine ?? "whisper") as SpeechModelEngine;
   const label = getModelDisplayName(currentModel, modelsByName) || (currentModel ? humanizeModelId(currentModel) : "");
   const downloaded = Boolean(selectedModel?.downloaded && !selectedModel.requires_setup);

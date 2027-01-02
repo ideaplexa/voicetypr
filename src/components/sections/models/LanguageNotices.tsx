@@ -116,8 +116,10 @@ export function AutomaticLanguageNotices({
   onEnableAutomatic: () => void;
   onSetupSoniox: () => void;
 }) {
-  const [offerDismissed, setOfferDismissed] = useState(() => readDismissed(AUTOMATIC_OFFER_KEY));
-  const [mixedDismissed, setMixedDismissed] = useState(() => readDismissed(MIXED_SPEECH_KEY));
+  // Re-read on every render: Undo writes the key from outside this component.
+  const [, refresh] = useState(0);
+  const offerDismissed = readDismissed(AUTOMATIC_OFFER_KEY);
+  const mixedDismissed = readDismissed(MIXED_SPEECH_KEY);
   const names = spokenLanguages.map(displayLanguageName);
   const showOffer = spokenLanguages.length >= 2 && speechLanguage !== "auto" && !offerDismissed;
   const showMixed =
@@ -133,12 +135,12 @@ export function AutomaticLanguageNotices({
           names={names}
           onEnable={() => {
             dismissAutomaticOffer();
-            setOfferDismissed(true);
+            refresh((value) => value + 1);
             onEnableAutomatic();
           }}
           onDismiss={() => {
             dismissAutomaticOffer();
-            setOfferDismissed(true);
+            refresh((value) => value + 1);
           }}
         />
       ) : null}
@@ -147,11 +149,11 @@ export function AutomaticLanguageNotices({
           cloudAllowed={cloudAllowed}
           onKeepLocal={() => {
             dismissMixedSpeechNote();
-            setMixedDismissed(true);
+            refresh((value) => value + 1);
           }}
           onSetupSoniox={() => {
             dismissMixedSpeechNote();
-            setMixedDismissed(true);
+            refresh((value) => value + 1);
             onSetupSoniox();
           }}
         />

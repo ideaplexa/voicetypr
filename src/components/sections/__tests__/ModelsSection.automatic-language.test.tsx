@@ -9,6 +9,7 @@ const ipc = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   toast: vi.fn(),
+  toastDismiss: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
@@ -19,7 +20,7 @@ vi.mock("sonner", () => ({
     success: vi.fn(),
     info: vi.fn(),
     warning: vi.fn(),
-    dismiss: vi.fn(),
+    dismiss: ipc.toastDismiss,
   }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -88,6 +89,7 @@ const unmanagedPolicy = {
 
 let saved: AppSettings;
 let policy: typeof unmanagedPolicy;
+let policyDeferred: Promise<typeof unmanagedPolicy> | null;
 let packs: Array<{ id: string; languages: string[]; downloadBytes: number; diskBytes: number; installed: boolean }>;
 const onSelect = vi.fn();
 
@@ -142,6 +144,8 @@ describe("Automatic language routing UI", () => {
       theme: "system",
     };
     policy = { ...unmanagedPolicy };
+    policyDeferred = null;
+    ipc.toast.mockReturnValue("undo-toast");
     packs = [
       { id: "bn", languages: ["bn"], downloadBytes: 35_834_382, diskBytes: 80_000_000, installed: true },
       { id: "hi-mr-ur", languages: ["hi", "mr", "ur"], downloadBytes: 31_845_582, diskBytes: 0, installed: false },
@@ -160,7 +164,7 @@ describe("Automatic language routing UI", () => {
         case "get_pending_language":
           return null;
         case "get_enterprise_policy":
-          return policy;
+          return policyDeferred ?? policy;
         case "tinyasr_packs":
           return packs;
         case "change_tinyasr_pack": {
@@ -207,6 +211,26 @@ describe("Automatic language routing UI", () => {
     expect(saved.speech_language).toBe("en");
     expect(saved.spoken_languages).toEqual(["en", "bn"]);
     expect(await dictationTrigger()).toHaveTextContent("English");
+    expect(screen.queryByTestId("automatic-offer")).not.toBeInTheDocument();
+  });
+
+  it("dismisses the Undo toast and ignores a stale Undo after the language is unticked", async () => {
+    show();
+    await tickLanguage("Bangla", "Bangla");
+    const [, options] = ipc.toast.mock.calls[0] as [
+      string,
+      { action?: { label: string; onClick: () => void } },
+    ];
+    await userEvent.click(await screen.findByRole("option", { name: /Bangla/ }));
+    expect(saved.spoken_languages).toEqual(["en"]);
+    expect(saved.speech_language).toBe("en");
+    expect(ipc.toastDismiss).toHaveBeenCalledWith("undo-toast");
+    await act(async () => {
+      options.action?.onClick();
+      await Promise.resolve();
+    });
+    expect(saved.spoken_languages).toEqual(["en"]);
+    expect(saved.speech_language).toBe("en");
   });
 
   it("keeps an existing multi-language setting and offers Automatic once instead of switching silently", async () => {
@@ -266,6 +290,21 @@ describe("Automatic language routing UI", () => {
     await userEvent.click(within(note).getByRole("button", { name: "Set up Soniox" }));
     expect(screen.queryByTestId("mixed-speech-note")).not.toBeInTheDocument();
     expect(await screen.findByText("Add Soniox API Key")).toBeVisible();
+  });
+
+  it("waits for the enterprise policy before offering the Soniox choice", async () => {
+    let resolvePolicy: (value: typeof unmanagedPolicy) => void = () => {};
+    policyDeferred = new Promise((resolve) => { resolvePolicy = resolve; });
+    saved = { ...saved, speech_language: "auto", spoken_languages: ["en", "bn"] };
+    show();
+    const note = await screen.findByTestId("mixed-speech-note");
+    expect(note).not.toHaveTextContent("Soniox");
+    expect(within(note).queryByRole("button", { name: "Set up Soniox" })).not.toBeInTheDocument();
+    await act(async () => {
+      resolvePolicy({ ...unmanagedPolicy });
+      await Promise.resolve();
+    });
+    expect(await within(note).findByRole("button", { name: "Set up Soniox" })).toBeVisible();
   });
 
   it.each([

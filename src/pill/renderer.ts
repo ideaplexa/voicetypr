@@ -22,7 +22,7 @@ import { formatWordCount, measureInlineWidth, renderContextText, setPillText } f
 import { TakeQueue, TakeRowsView, type TakeQueueEvent } from '@/pill/take-rows';
 import type { DictationHeld, QueueFull } from '@/types/island-events';
 import { islandShowsLiveWords, type DictationContext, type DictationLanguage, type EngineWait, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
-import { liveLanguageContext, liveLanguageEvent, liveLanguageQuickOptions } from '@/pill/live-language';
+import { liveLanguageClear, liveLanguageContext, liveLanguageEvent, liveLanguageLabel, liveLanguageQuickOptions } from '@/pill/live-language';
 import type { PillAudioLevel } from '@/types';
 import type { PasteOutcomePayload } from '@/types/paste-outcome';
 import type { TranscriptionStreamEvent } from '@/types/streaming';
@@ -378,7 +378,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   };
   const announce = (value: string) => { dom.announcement.textContent = value; };
   const contextText = () =>
-    renderContextText({ dom, layers, context: machine.context, quick, pickOpen: !!pick, shortcut, mac: deps.mac });
+    renderContextText({ dom, layers, context: machine.context, quick, pickOpen: !!pick, shortcut, mac: deps.mac, liveLanguage: liveLanguageLabel(machine) });
   const foldStart = () => { if (startTimer !== undefined) deps.clearTimeout(startTimer); startTimer = deps.setTimeout(() => { startTimer = undefined; if (!pick) machine.foldStart(); sync(); }, 800); };
   const rest = () => { endTake(); stack.dropLive(); pick = undefined; timers(); machine.rest(); cancelPending = stopPending = false; sync(); followQueue(performance.now()); };
   const flash = (kind: 'too_short' | 'nospeech' | 'error', message = '') => {
@@ -715,7 +715,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     expired(id: string) { stack.remove(`recovery:${id}`); },
     clearNotice(kind: IslandNotice['kind']) { stack.remove(`notice:${kind}`); },
     geometry(value: PillGeometry) { geometry = value; stack.setGeometry(value); top = value.anchor.startsWith('top-'); applyPillGeometry(dom.root, value); sync(); },
-    context, language: (value: DictationLanguage) => { if (liveLanguageEvent(machine, value, quick)) { contextText(); sync(); } }, pointer, start, starting, rest, flash,
+    context, language: (value: DictationLanguage) => { if (liveLanguageEvent(machine, value)) { contextText(); sync(); } }, clearLiveLanguage: () => { liveLanguageClear(machine); contextText(); sync(); }, pointer, start, starting, rest, flash,
     /** Debug-only: the backend reports VOICETYPR_PERF=1 on a debug build. */
     attachPerf(enabled: boolean, sink: PerfSink) {
       perf?.destroy();

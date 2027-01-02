@@ -87,7 +87,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
         if(c.command !== 'island_action') action(c.command === 'discard_kept_dictation' ? 'discard' : 'retry'); return call(c.command, c.command === 'island_action' ? {action:c.action} : c.command === 'retry_kept_dictation' ? {id:c.id,engine:c.engine} : {id:c.id}); },
       cancelTake: generation => call('cancel_dictation_take', { generation }),
       feedbackChanged: visible => { renderedFeedback = visible; void syncFeedbackVisibility(); },
-      quickSet: async (kind, id) => { await call('island_quick_set', { kind, id }); await readQuick(); },
+      quickSet: async (kind, id) => { await call('island_quick_set', { kind, id }); if (kind === 'language') island.clearLiveLanguage(); await readQuick(); },
       openSettings: () => call('island_action', { action: 'open_settings' }),
       openPrivacySettings: () => { action('open_accessibility'); return call('open_accessibility_settings'); },
     },

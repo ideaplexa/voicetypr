@@ -82,14 +82,6 @@ export function ModelsSection({
     updateSettings: language.updateSettings,
     onProblem: showLanguageProblem,
   });
-  const readiness = languageReadinessRows({
-    spokenLanguages: language.spokenLanguages,
-    currentModel,
-    selectedModel,
-    modelsByName,
-    languageStatus,
-    tinyasr,
-  });
   const engineSwitch = useEngineSwitch();
   const [undoProblem, setUndoProblem] = useState<{ status: "removed" | "changed"; from: EngineSwitch["from"] } | null>(null);
   const [selectProblem, setSelectProblem] = useState<{
@@ -174,6 +166,17 @@ export function ModelsSection({
         "Cloud"
       : getModelDisplayName(currentModel, modelsByName) ||
         (currentModel ? humanizeModelId(currentModel) : "No model selected");
+  const readiness = languageReadinessRows({
+    spokenLanguages: language.spokenLanguages,
+    currentModel,
+    selectedModel,
+    modelsByName,
+    languageStatus,
+    tinyasr,
+    remote: remotes.activeRemoteServer
+      ? { label: activeSourceName, ready: activeServer?.status === "Online" }
+      : undefined,
+  });
   const loadingModel = pendingSelect ?? modelLoading.loading;
   const localInUse = !remotes.activeRemoteServer && trackedSource === "local" && currentModel;
   const missingTinyPack = localInUse && selectedModel?.engine === "tinyasr" &&
@@ -316,6 +319,7 @@ export function ModelsSection({
     }
   }
   async function chooseLanguage(value: string) {
+    automatic.dismissUndo();
     if (value === held?.language) return;
     if (value === "auto") {
       try {
@@ -472,7 +476,7 @@ export function ModelsSection({
           spokenLanguages={language.spokenLanguages}
           speechLanguage={language.languageValue}
           localModel={trackedSource === "local" && selectedModel !== undefined && isLocalModel(selectedModel)}
-          cloudAllowed={!(policy.disable_cloud_stt || policy.local_only || settings?.local_only_mode === true)}
+          cloudAllowed={policyLoaded && !(policy.disable_cloud_stt || policy.local_only || settings?.local_only_mode === true)}
           onEnableAutomatic={() => void automatic.enableAutomatic()}
           onSetupSoniox={setupSoniox}
         />
