@@ -535,7 +535,7 @@ pub(crate) async fn recommend_for_settings(
     app: &tauri::AppHandle,
     language: &str,
     spoken: &[String],
-) -> Option<super::router::Choice> {
+) -> Option<super::router::Recommendation> {
     let spoken: Vec<&str> = spoken.iter().map(String::as_str).collect();
     super::router::recommendation(&super::router::Facts {
         machine: current_machine(app).await,

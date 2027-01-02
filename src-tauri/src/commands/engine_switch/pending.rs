@@ -129,6 +129,7 @@ pub(super) async fn source(app: &AppHandle, engine: &str, model: &str) -> Source
             "parakeet-tdt-0.6b-v2" => "Parakeet V2".into(),
             _ => label(app, engine, model).await,
         },
+        packs: Vec::new(),
     }
 }
 
@@ -270,6 +271,11 @@ pub(crate) async fn model_downloaded(app: &AppHandle, model: &str) {
     let Some(request) = get_pending_language().filter(|request| request.waits_for(model)) else {
         return;
     };
+    if let Some(download) = request.download.as_ref() {
+        if !super::all_downloaded(app, download).await {
+            return;
+        }
+    }
     let result = switch_to_downloaded(app, &request).await;
     let current = clear_pending(app, |pending| pending.id == request.id);
     if let Err(reason) = result {
@@ -288,10 +294,9 @@ pub(crate) async fn model_downloaded(app: &AppHandle, model: &str) {
 impl PendingLanguage {
     pub(super) fn waits_for(&self, model: &str) -> bool {
         self.downloading
-            && self
-                .download
-                .as_ref()
-                .is_some_and(|target| target.model == model)
+            && self.download.as_ref().is_some_and(|target| {
+                target.model == model || target.packs.iter().any(|pack| pack == model)
+            })
     }
 
     pub(super) fn matches_selection(&self, settings: &Settings, on_device: bool) -> bool {
@@ -319,6 +324,7 @@ impl PendingLanguage {
                 engine: download.engine.clone(),
                 model: "tinyasr".into(),
                 label: download.label.clone(),
+                packs: Vec::new(),
             }
         } else {
             download.clone()
@@ -405,7 +411,7 @@ async fn switch_to_downloaded(app: &AppHandle, request: &PendingLanguage) -> Res
     let Some(download) = request.download.as_ref() else {
         return Ok(());
     };
-    if resolution.honoured() || !crate::recognition::is_downloaded(app, &download.model).await {
+    if resolution.honoured() || !super::all_downloaded(app, download).await {
         return Ok(());
     }
     let Some(target) =

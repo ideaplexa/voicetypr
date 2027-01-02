@@ -6,13 +6,104 @@ use super::measurements::{
     too_slow, APPLE_SILICON_MEASURED, CLOUD, COHERE_2B, LONG_TAKES, LONG_TAKE_LOSS, TURBO,
     WINDOWS_GPU_MEASURED, WINDOWS_LAPTOP,
 };
-use super::types::{Choice, Evidence, Facts, Gpu, Machine, Reason, Route};
+use super::types::{
+    Choice, Evidence, Facts, Gpu, Machine, Reason, Recommendation, Route, TinyAsrDownload,
+};
 use crate::whisper::manager::MULTILINGUAL_SMALL;
+
+fn whisper_accurate(language: &str, model: &str) -> bool {
+    if model == MULTILINGUAL_SMALL {
+        small_meets_cutoff(language)
+    } else {
+        qualifies(whisper_wer(language).1, MAX_RECOMMENDED_WER)
+    }
+}
+
+fn accurate_for(engine: &str, model: &str, language: &str) -> bool {
+    engine != "whisper" || whisper_accurate(language, model)
+}
+
+/// Whisper is only a recommendation when its published WER clears the same
+/// threshold for every spoken language.
+fn whisper_accurate_all(language: &str, spoken: &[&str]) -> bool {
+    let languages: Vec<&str> = std::iter::once(language)
+        .chain(spoken.iter().copied())
+        .filter(|code| *code != "auto")
+        .collect();
+    !languages.is_empty()
+        && languages
+            .iter()
+            .all(|code| qualifies(whisper_wer(code).1, MAX_RECOMMENDED_WER))
+}
+
+/// TinyASR packs covering every spoken language, or `None` when a language has
+/// no pack. One pack is preferred when it covers the whole set; otherwise one
+/// pack per language, in the desktop priority order.
+fn tinyasr_pack_set(language: &str, spoken: &[&str]) -> Option<Vec<&'static str>> {
+    let mut languages: Vec<&str> = Vec::new();
+    for code in std::iter::once(language).chain(spoken.iter().copied()) {
+        if code != "auto" && !languages.contains(&code) {
+            languages.push(code);
+        }
+    }
+    if languages.is_empty() {
+        return None;
+    }
+    if let Some(pack) = crate::tinyasr::catalog::matching(language, |pack| {
+        languages
+            .iter()
+            .all(|code| pack.languages.iter().any(|packed| packed == code))
+    }) {
+        return Some(vec![pack.id.as_str()]);
+    }
+    let mut packs: Vec<&'static str> = Vec::new();
+    let mut covered: Vec<&str> = Vec::new();
+    for code in languages {
+        if covered.contains(&code) {
+            continue;
+        }
+        let pack = crate::tinyasr::catalog::matching(code, |_| true)?;
+        if !packs.contains(&pack.id.as_str()) {
+            packs.push(pack.id.as_str());
+        }
+        covered.extend(pack.languages.iter().map(String::as_str));
+    }
+    // A pack already covered by the others is redundant (bn + gu keeps the
+    // shared gu-bn-pa-si-or-as pack, not a second bn pack).
+    let pruned = packs
+        .iter()
+        .enumerate()
+        .filter(|(index, id)| {
+            packs.len() == 1
+                || crate::tinyasr::catalog::pack(id)
+                    .map(|pack| {
+                        pack.languages.iter().any(|language| {
+                            !packs.iter().enumerate().any(|(other, other_id)| {
+                                other != *index
+                                    && crate::tinyasr::catalog::pack(other_id).is_ok_and(
+                                        |candidate| {
+                                            candidate.languages.iter().any(|code| code == language)
+                                        },
+                                    )
+                            })
+                        })
+                    })
+                    .unwrap_or(true)
+        })
+        .map(|(_, id)| *id)
+        .collect();
+    Some(pruned)
+}
 
 pub fn route(facts: &Facts) -> Route {
     let language = facts.language;
+    let tinyasr_packs = tinyasr_pack_set(language, facts.spoken);
+    let tinyasr_wins = tinyasr_packs.is_some()
+        && !(facts.machine.allows_automatic_engine("whisper")
+            && whisper_accurate_all(language, facts.spoken));
     let mut ordered = Vec::new();
     let mut excluded = Vec::new();
+    let mut accuracy_fallbacks = Vec::new();
     for (engine, model) in todays_order(facts.machine) {
         // Nano is the recommended download in onboarding and Settings.
         // Only promote the larger 2B when its files are already verified.
@@ -22,11 +113,16 @@ pub fn route(facts: &Facts) -> Route {
         if !speaks(engine, model, language) {
             continue;
         }
+        let small_inaccurate =
+            model == MULTILINGUAL_SMALL && !small_may_be_auto_selected(facts.machine, language);
+        let whisper_inaccurate =
+            engine == "whisper" && tinyasr_packs.is_some() && !whisper_accurate(language, model);
         let (reason, evidence) = if too_slow(facts.machine, engine, model) {
             (Reason::TooSlowHere, Evidence::Measured(WINDOWS_LAPTOP))
-        } else if model == MULTILINGUAL_SMALL
-            && !small_may_be_auto_selected(facts.machine, language)
-        {
+        } else if small_inaccurate || whisper_inaccurate {
+            if whisper_inaccurate && !small_inaccurate {
+                accuracy_fallbacks.push((engine, model));
+            }
             (Reason::NotRecommendedForAccuracy, Evidence::Unproven)
         } else {
             ordered.push((engine, model));
@@ -162,60 +258,72 @@ pub fn route(facts: &Facts) -> Route {
             .map(|c| Choice {
                 reason: Reason::AlreadyDownloaded,
                 ..*c
+            })
+            .or_else(|| {
+                // An already-downloaded Whisper that only lost its
+                // recommendation still runs when nothing better is here.
+                accuracy_fallbacks
+                    .iter()
+                    .filter(|&&(engine, model)| {
+                        facts.downloaded.contains(model)
+                            && (only_english || !english_only(engine, model))
+                    })
+                    .map(|&(engine, model)| Choice {
+                        engine,
+                        model,
+                        reason: Reason::AlreadyDownloaded,
+                        evidence: Evidence::Unproven,
+                    })
+                    .next()
             }),
     };
-    Route {
-        best,
-        ready,
-        others,
-        tinyasr_download: tinyasr_offline_choice(facts.language, facts.spoken),
-    }
-}
-
-fn tinyasr_offline_choice(language: &str, spoken: &[&str]) -> Option<Choice> {
-    // Rank only the intersection. The shortest primary-language pack can
-    // otherwise hide a pack that covers the entire explicit language set.
-    let pack = crate::tinyasr::catalog::matching(language, |pack| {
-        spoken
-            .iter()
-            .all(|lang| *lang == "auto" || pack.languages.iter().any(|l| l == lang))
-    })?;
-    Some(Choice {
-        engine: "tinyasr",
-        model: pack.id.as_str(),
-        reason: Reason::OnlyOption,
-        evidence: Evidence::OnlyOption,
-    })
-}
-
-pub(crate) fn recommendation(facts: &Facts) -> Option<Choice> {
-    let ranked = route(facts);
-    let small_is_fallback = ranked
-        .best
-        .is_some_and(|choice| choice.engine == "parakeet");
-    ranked
-        .best
+    let tinyasr_download = if tinyasr_wins {
+        tinyasr_packs.map(|packs| TinyAsrDownload {
+            choice: Choice {
+                engine: "tinyasr",
+                model: packs[0],
+                reason: Reason::OnlyOption,
+                evidence: Evidence::OnlyOption,
+            },
+            packs,
+        })
+    } else {
+        None
+    };
+    let small_is_fallback = best.is_some_and(|choice| choice.engine == "parakeet");
+    let recommendation = best
         .into_iter()
-        .chain(ranked.others)
+        .chain(others.iter().copied())
         .find(|choice| {
             choice.reason.allows_automatic_choice()
                 && !(small_is_fallback && choice.model == MULTILINGUAL_SMALL)
                 && matches!(choice.engine, "whisper" | "parakeet")
-                && facts.spoken.iter().all(|language| {
-                    speaks(choice.engine, choice.model, language)
-                        && (choice.model != MULTILINGUAL_SMALL || small_meets_cutoff(language))
+                && facts.spoken.iter().all(|spoken| {
+                    speaks(choice.engine, choice.model, spoken)
+                        && accurate_for(choice.engine, choice.model, spoken)
                 })
         })
+        .map(Recommendation::from_choice)
         .or_else(|| {
-            // A qualifying Whisper score suppresses the fallback only when
-            // this CPU can actually run Whisper.
-            if facts.machine.allows_automatic_engine("whisper")
-                && qualifies(whisper_wer(facts.language).1, MAX_RECOMMENDED_WER)
-            {
-                return None;
-            }
-            ranked.tinyasr_download
-        })
+            tinyasr_download.as_ref().map(|download| Recommendation {
+                engine: "tinyasr",
+                model: download.choice.model,
+                reason: download.choice.reason,
+                evidence: download.choice.evidence,
+                packs: download.packs.clone(),
+            })
+        });
+    Route {
+        best,
+        ready,
+        others,
+        tinyasr_download,
+        recommendation,
+    }
+}
+
+pub(crate) fn recommendation(facts: &Facts) -> Option<Recommendation> {
+    route(facts).recommendation
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +334,15 @@ pub(crate) enum LanguageDownload {
 }
 
 pub(crate) fn language_download_choice(route: &Route, language: &str) -> LanguageDownload {
+    if route
+        .recommendation
+        .as_ref()
+        .is_some_and(|recommendation| recommendation.engine == "tinyasr")
+    {
+        if let Some(download) = &route.tinyasr_download {
+            return LanguageDownload::Model(download.choice);
+        }
+    }
     if let Some(choice) = route.best {
         return LanguageDownload::Model(choice);
     }
@@ -239,11 +356,13 @@ pub(crate) fn language_download_choice(route: &Route, language: &str) -> Languag
         }
         Some(_) => route
             .tinyasr_download
-            .map(LanguageDownload::Model)
+            .as_ref()
+            .map(|download| LanguageDownload::Model(download.choice))
             .unwrap_or(LanguageDownload::Cloud),
         None => route
             .tinyasr_download
-            .map(LanguageDownload::Model)
+            .as_ref()
+            .map(|download| LanguageDownload::Model(download.choice))
             .unwrap_or(LanguageDownload::None),
     }
 }
@@ -277,11 +396,12 @@ mod tests {
             };
             let choice = recommendation(&facts)
                 .unwrap_or_else(|| panic!("no pack for {primary} + {secondary}"));
-            assert_eq!(
-                language_download_choice(&route(&facts), primary),
-                LanguageDownload::Model(choice)
-            );
             assert_eq!(choice.engine, "tinyasr");
+            assert!(matches!(
+                language_download_choice(&route(&facts), primary),
+                LanguageDownload::Model(download)
+                    if download.engine == "tinyasr" && download.model == choice.model
+            ));
             let pack = crate::tinyasr::catalog::pack(choice.model).unwrap();
             for language in [primary, secondary] {
                 assert!(
@@ -291,13 +411,25 @@ mod tests {
             }
         }
         assert_eq!(
-            tinyasr_offline_choice("bn", &["bn", "gu"]).unwrap().model,
-            "gu-bn-pa-si-or-as"
+            tinyasr_pack_set("bn", &["bn", "gu"]).unwrap(),
+            vec!["gu-bn-pa-si-or-as"]
         );
         assert_eq!(
-            tinyasr_offline_choice("en", &["auto", "en"]).unwrap().model,
-            "en-ru-uk"
+            tinyasr_pack_set("en", &["auto", "en"]).unwrap(),
+            vec!["en-ru-uk"]
         );
-        assert!(tinyasr_offline_choice("bn", &["bn", "gu", "ja"]).is_none());
+        assert_eq!(
+            tinyasr_pack_set("bn", &["bn", "gu", "ja"]).unwrap(),
+            vec!["gu-bn-pa-si-or-as", "ja"]
+        );
+        assert_eq!(
+            tinyasr_pack_set("en", &["en", "bn"]).unwrap(),
+            vec!["en-ru-uk", "bn"]
+        );
+        assert_eq!(
+            tinyasr_pack_set("bn", &["bn", "en"]).unwrap(),
+            vec!["bn", "en-ru-uk"]
+        );
+        assert!(tinyasr_pack_set("bo", &["bo"]).is_none());
     }
 }

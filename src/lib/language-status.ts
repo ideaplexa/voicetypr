@@ -19,6 +19,8 @@ export interface LanguageAlternative {
   engine: SpeechModelEngine;
   model: string;
   label: string;
+  /** TinyASR packs needed for the spoken languages; absent for other engines. */
+  packs?: string[];
 }
 
 export interface LanguageStatus {

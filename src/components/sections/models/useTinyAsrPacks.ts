@@ -1,7 +1,7 @@
 import { languages, tinyAsrLanguages } from "@/components/languages";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface Pack {
   id: string;
@@ -58,8 +58,9 @@ export function packList(packs: Pack[], language: string, query: string) {
  * TinyASR's packs and the one change in flight. Held above the row so a download
  * keeps its progress while the row's drawer is closed or the row moves.
  */
-export function useTinyAsrPacks(available: boolean, refresh: () => Promise<void>) {
+export function useTinyAsrPacks(available: boolean, refresh: () => Promise<unknown>) {
   const [packs, setPacks] = useState<Pack[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState<PackChange | null>(null);
   const [problem, setProblem] = useState("");
   /** The drawer as the user left it; null until they touch it. */
@@ -72,6 +73,7 @@ export function useTinyAsrPacks(available: boolean, refresh: () => Promise<void>
     const list = next ?? [];
     installed.current = new Set(list.filter((pack) => pack.installed).map((pack) => pack.id));
     setPacks(list);
+    setLoaded(true);
     setBusy((now) => (now?.external && installed.current.has(now.id) ? null : now));
   }, []);
   const load = useCallback(() => invoke<Pack[] | null>("tinyasr_packs").then(show), [show]);
@@ -96,34 +98,49 @@ export function useTinyAsrPacks(available: boolean, refresh: () => Promise<void>
     return () => window.clearTimeout(timer);
   }, [busy]);
 
-  /** Downloads or removes one pack. Rejects with the backend's reason. */
+  /** Downloads or removes one pack; false when busy, cancelled or refused. */
   const change = useCallback(
-    async (id: string, download: boolean) => {
-      // The backend runs one change at a time; a refused second one must not hide the first.
-      const mine = own.current === null;
-      if (mine) {
-        own.current = id;
-        setBusy({ id, download, percent: 0 });
-        setProblem("");
-      }
+    async (id: string, download: boolean): Promise<boolean> => {
+      // One change at a time: a second click is a no-op, never a backend error.
+      if (own.current !== null || busy) return false;
+      own.current = id;
+      setBusy({ id, download, percent: 0 });
+      setProblem("");
       try {
         await invoke("change_tinyasr_pack", { id, download });
         await load();
         await refresh();
+        return true;
       } catch (error) {
+        const message = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+        if (message.includes("cancelled") || message.includes("Another TinyASR change is in progress")) {
+          return false;
+        }
         setProblem(typeof error === "string" ? error : "Couldn't update TinyASR. Try again.");
         throw error;
       } finally {
-        if (mine) {
-          own.current = null;
-          setBusy(null);
-        }
+        own.current = null;
+        setBusy(null);
       }
     },
-    [load, refresh],
+    [busy, load, refresh],
   );
 
-  return { packs, busy, problem, change, open, setOpen, query, setQuery };
+  const cancel = useCallback(() => {
+    void invoke("cancel_tinyasr_download").catch(() => undefined);
+  }, []);
+
+  return { packs, loaded, busy, problem, change, cancel, open, setOpen, query, setQuery };
 }
 
 export type TinyAsrPacksState = ReturnType<typeof useTinyAsrPacks>;
+
+/** Generation counter for a multi-pack download loop. */
+export function usePackRun() {
+  const run = useRef(0);
+  return useMemo(() => ({
+    current: () => run.current,
+    start: () => ++run.current,
+    bump: () => { run.current += 1; },
+  }), []);
+}

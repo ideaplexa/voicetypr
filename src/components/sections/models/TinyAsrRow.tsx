@@ -34,8 +34,8 @@ interface TinyAsrRowProps {
   loadingModel?: string | null;
   failedModel?: string | null;
   dictationLanguage?: string;
-  /** The router's pick, when it is one of TinyASR's packs. */
-  recommendedPack?: string;
+  /** The packs the router's pick needs; any missing one is offered here. */
+  recommendedPacks?: string[];
   /** The recommended row: its action is the page's one solid button. */
   primary?: boolean;
 }
@@ -49,7 +49,7 @@ export function TinyAsrRow({
   loadingModel,
   failedModel,
   dictationLanguage = "en",
-  recommendedPack,
+  recommendedPacks,
   primary,
 }: TinyAsrRowProps) {
   const { packs, busy, problem, change, setOpen } = tinyasr;
@@ -60,10 +60,23 @@ export function TinyAsrRow({
     missing && packs.length > 0 && !packs.some((pack) => pack.languages.includes(dictationLanguage));
   const selected = !activeRemoteServer && currentModel === model.name;
   const open = tinyasr.open ?? (selected && (missing || !hasPacks));
-  const recommended = packs.find((pack) => pack.id === recommendedPack && !pack.installed);
+  const needed = (recommendedPacks ?? [])
+    .map((id) => packs.find((pack) => pack.id === id))
+    .filter((pack): pack is Pack => Boolean(pack));
+  const missingNeeded = needed.filter((pack) => !pack.installed);
+  const recommended = missingNeeded.length > 0;
   // With the drawer open, the pack's own line shows the progress.
   const progress = !open && busy?.download ? busy : null;
   const progressPack = progress ? packs.find((pack) => pack.id === progress.id) : undefined;
+  const totalBytes = missingNeeded.reduce((sum, pack) => sum + pack.downloadBytes, 0);
+  const downloadLabel = missingNeeded.length === 1
+    ? `Download ${recommendedFor(missingNeeded[0], dictationLanguage)} · ${formatModelSize(totalBytes)}`
+    : `Download ${missingNeeded.map((pack) => recommendedFor(pack, dictationLanguage)).join(" + ")} · ${formatModelSize(totalBytes)}`;
+  const downloadAll = async () => {
+    for (const pack of missingNeeded) {
+      if (!(await change(pack.id, true))) break;
+    }
+  };
   const showRadio = selected || (hasPacks && !missing);
   const radioState: SourceRadioState = !selected
     ? "use"
@@ -116,15 +129,14 @@ export function TinyAsrRow({
                 label={`Downloading ${progressPack ? packNames(progressPack) : "TinyASR pack"}`}
                 percent={progress.percent}
               />
-            ) : recommended && busy?.id !== recommended.id ? (
+            ) : recommended && !busy?.download ? (
               <SourceRowButton
                 primary={primary}
                 disabled={Boolean(busy)}
-                onClick={() => void change(recommended.id, true).catch(() => undefined)}
+                onClick={() => void downloadAll().catch(() => undefined)}
               >
                 <Download className="size-3.5" />
-                Download {recommendedFor(recommended, dictationLanguage)} ·{" "}
-                {formatModelSize(recommended.downloadBytes)}
+                {downloadLabel}
               </SourceRowButton>
             ) : null}
             {showRadio ? (

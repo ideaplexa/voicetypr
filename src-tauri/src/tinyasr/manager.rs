@@ -4,9 +4,20 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
+
+static CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CANCEL_EPOCH: AtomicU64 = AtomicU64::new(0);
+const CHANGE_BUSY: &str = "Another TinyASR change is in progress";
+const DOWNLOAD_CANCELLED: &str = "TinyASR download cancelled";
+
+/// Only a change that actually held the lock clears its pending request.
+fn clears_pending_on_failure(download: bool, error: &str) -> bool {
+    download && error != CHANGE_BUSY
+}
 
 pub fn root<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, &'static str> {
     app.path()
@@ -96,7 +107,12 @@ pub(super) fn publish(dir: &Path, asset: &Asset, bytes: &[u8]) -> Result<(), &'s
         .map_err(|_| "Cannot install TinyASR download")?;
     Ok(())
 }
-fn install(dir: &Path, p: &Asset, progress: impl Fn(u64, u64)) -> Result<(), &'static str> {
+fn install(
+    dir: &Path,
+    p: &Asset,
+    epoch: u64,
+    progress: impl Fn(u64, u64),
+) -> Result<(), &'static str> {
     fs::create_dir_all(dir).map_err(|_| "Cannot create TinyASR directory")?;
     let pending: Vec<_> = shared()
         .into_iter()
@@ -122,6 +138,9 @@ fn install(dir: &Path, p: &Asset, progress: impl Fn(u64, u64)) -> Result<(), &'s
         let mut buf = vec![0; 128 * 1024];
         let mut last = 0;
         loop {
+            if CANCEL_EPOCH.load(Ordering::Relaxed) != epoch {
+                return Err(DOWNLOAD_CANCELLED);
+            }
             let n = response
                 .read(&mut buf)
                 .map_err(|_| "TinyASR download interrupted")?;
@@ -156,18 +175,21 @@ fn remove(dir: &Path, p: &Asset) -> Result<(), &'static str> {
     Ok(())
 }
 #[tauri::command]
+pub fn cancel_tinyasr_download() {
+    CANCEL_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+#[tauri::command]
 pub async fn change_tinyasr_pack(app: AppHandle, id: String, download: bool) -> Result<(), String> {
-    static CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let p = pack(&id)?;
     let dir = root(&app)?;
     let handle = app.clone();
     let pack_id = id.clone();
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let _guard = CHANGE
-            .try_lock()
-            .map_err(|_| "Another TinyASR change is in progress")?;
+    let epoch = CANCEL_EPOCH.load(Ordering::Relaxed);
+    let outcome = tauri::async_runtime::spawn_blocking(move || -> Result<(), &'static str> {
+        let _guard = CHANGE.try_lock().map_err(|_| CHANGE_BUSY)?;
         if download {
-            install(&dir, p, |done, total| {
+            install(&dir, p, epoch, |done, total| {
                 let pct = 100 * done / total.max(1);
                 let _ = handle.emit(
                     "tinyasr-progress",
@@ -180,14 +202,13 @@ pub async fn change_tinyasr_pack(app: AppHandle, id: String, download: bool) -> 
         }
     })
     .await
-    .map_err(|_| "TinyASR operation failed".to_string())
-    .and_then(|res| res.map_err(str::to_string));
+    .unwrap_or(Err("TinyASR operation failed"));
 
     if let Err(err) = outcome {
-        if download {
+        if clears_pending_on_failure(download, err) {
             crate::commands::engine_switch::download_stopped(&app, &id);
         }
-        return Err(err);
+        return Err(err.to_string());
     }
 
     if download {
@@ -268,6 +289,26 @@ mod tests {
         assert_eq!(fs::read(a.path(dir.path())).unwrap(), b"verified");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
+    #[test]
+    fn lock_contention_does_not_clear_the_pending_language() {
+        assert!(
+            !clears_pending_on_failure(true, CHANGE_BUSY),
+            "a contended change must leave PendingLanguage intact"
+        );
+        assert!(
+            clears_pending_on_failure(true, DOWNLOAD_CANCELLED),
+            "the lock holder clears PendingLanguage on cancel"
+        );
+        assert!(clears_pending_on_failure(
+            true,
+            "Cannot download TinyASR pack"
+        ));
+        assert!(!clears_pending_on_failure(
+            false,
+            "Cannot remove TinyASR files"
+        ));
+    }
+
     #[test]
     fn shared_files_survive_until_last_pack_removed() {
         let temp = tempfile::tempdir().unwrap();
