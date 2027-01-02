@@ -246,7 +246,8 @@ pub struct TranscriptionRequest {
     pub audio: TranscriptionAudio,
     pub engine: EngineSelection,
     pub spoken_language: Option<String>,
-    /// Every language the user declared, for providers that accept multiple hints.
+    /// Every language the user declared: cloud multi-language hints and TinyASR
+    /// auto-LID candidates.
     pub spoken_languages: Vec<String>,
     pub task: TranscriptionTask,
     pub context: RequestContext,

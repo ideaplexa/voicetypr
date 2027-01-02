@@ -1,12 +1,19 @@
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tinyasr::{Event, Word};
+
+use super::packs::{Decoder, LanguageId, Recognizer, Stream};
 use super::*;
+use crate::audio::stream_tap::StreamTapSink;
+use crate::tinyasr::splitter::Speech;
 use crate::transcription::request::CancellationToken;
 use crate::transcription::stream::{Admit, StreamSessionGate};
-use tinyasr::Word;
 
 const HZ: u32 = 16_000;
+
+type Finish = Box<dyn Fn() -> Vec<Event> + Send>;
 
 fn word(text: &str) -> Word {
     Word {
@@ -34,15 +41,25 @@ type Push = Box<dyn FnMut(usize) -> Vec<Event> + Send>;
 struct Scripted {
     /// Called with the samples heard so far, the lead silence not counted.
     push: Push,
-    finish: Box<dyn Fn() -> Vec<Event> + Send>,
+    finish: Finish,
     /// From this many samples on, an `auto` take's language is clear.
     language_at: usize,
+    /// Pause-switching tests: language from the sign pattern of loud audio.
+    sign_language: bool,
+    /// Pause-switching tests: expose an amplitude-based VAD.
+    speech: bool,
     open: Result<(), &'static str>,
     revoked: Arc<AtomicBool>,
     heard: Arc<AtomicUsize>,
     loudest: Arc<Mutex<f32>>,
     /// Sessions alive now: none may outlive its take.
     alive: Arc<AtomicUsize>,
+    /// The language of the session currently streaming.
+    current: Arc<Mutex<String>>,
+    /// Languages each `open` was called with, in order.
+    opened: Arc<Mutex<Vec<String>>>,
+    /// Samples pushed to each session, in order.
+    session_heard: Arc<Mutex<Vec<usize>>>,
 }
 
 /// Settles one sentence on the first audio, then `wait`s on each push.
@@ -63,11 +80,16 @@ impl Default for Scripted {
             push: settling(Duration::ZERO),
             finish: Box::new(|| vec![Event::Commit(words("the whole take."))]),
             language_at: usize::MAX,
+            sign_language: false,
+            speech: false,
             open: Ok(()),
             revoked: Arc::default(),
             heard: Arc::default(),
             loudest: Arc::default(),
             alive: Arc::default(),
+            current: Arc::default(),
+            opened: Arc::default(),
+            session_heard: Arc::default(),
         }
     }
 }
@@ -92,17 +114,85 @@ impl Decoder for Scripted {
     }
 }
 
+fn scripted_language(heard: &[f32], language_at: usize, sign_language: bool) -> Option<String> {
+    if sign_language {
+        let loud: Vec<f32> = heard.iter().copied().filter(|x| x.abs() > 0.01).collect();
+        if loud.len() < RATE {
+            return None;
+        }
+        let flips = loud
+            .windows(2)
+            .filter(|pair| (pair[0] > 0.0) != (pair[1] > 0.0))
+            .count();
+        let ratio = flips as f32 / loud.len() as f32;
+        return if ratio > 0.9 {
+            Some("en".into())
+        } else if ratio < 0.1 {
+            Some("bn".into())
+        } else {
+            None
+        };
+    }
+    (heard.len() >= language_at).then(|| "bn".into())
+}
+
+struct ScriptedLid {
+    language_at: usize,
+    sign_language: bool,
+}
+
+impl LanguageId for ScriptedLid {
+    fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
+        Ok(scripted_language(
+            heard,
+            self.language_at,
+            self.sign_language,
+        ))
+    }
+}
+
+struct AmplitudeSpeech;
+
+impl Speech for AmplitudeSpeech {
+    fn chunk(&mut self, samples: &[f32]) -> f32 {
+        if samples.iter().any(|x| x.abs() > 0.01) {
+            0.9
+        } else {
+            0.0
+        }
+    }
+}
+
 impl Recognizer for Scripted {
     fn language(&mut self, heard: &[f32], _last: bool) -> Result<Option<String>, &'static str> {
-        Ok((heard.len() >= self.language_at).then(|| "bn".into()))
+        Ok(scripted_language(
+            heard,
+            self.language_at,
+            self.sign_language,
+        ))
     }
-    fn open(&mut self, _language: &str, stream: Stream<'_>) -> Result<(), &'static str> {
+    fn open(&mut self, language: &str, stream: Stream<'_>) -> Result<(), &'static str> {
         self.open?;
+        *self.current.lock().unwrap() = language.to_owned();
+        self.opened.lock().unwrap().push(language.to_owned());
+        self.heard.store(0, Ordering::SeqCst);
         let alive = self.alive.clone();
         alive.fetch_add(1, Ordering::SeqCst);
-        stream(self, vec!["Voicetypr".into()]);
+        let mut lid = ScriptedLid {
+            language_at: self.language_at,
+            sign_language: self.sign_language,
+        };
+        stream(self, &mut lid, vec!["Voicetypr".into()]);
+        self.session_heard
+            .lock()
+            .unwrap()
+            .push(self.heard.load(Ordering::SeqCst));
         alive.fetch_sub(1, Ordering::SeqCst);
         Ok(())
+    }
+    fn speech(&mut self) -> Option<Box<dyn Speech>> {
+        self.speech
+            .then(|| Box::new(AmplitudeSpeech) as Box<dyn Speech>)
     }
 }
 
@@ -148,6 +238,32 @@ impl Take {
     fn speak(&mut self, seconds: usize) {
         for _ in 0..seconds * 10 {
             self.sink.send_frame(&[1000; HZ as usize / 10]);
+        }
+    }
+
+    /// Speech with an alternating sign for English and a constant sign for
+    /// Bangla, so the test recognizer can hear a language from the audio.
+    fn speak_signed(&mut self, ms: usize, english: bool) {
+        let samples: Vec<i16> = (0..ms * 16)
+            .map(|i| if english && i % 2 == 1 { -1000 } else { 1000 })
+            .collect();
+        for frame in samples.chunks(HZ as usize / 10) {
+            self.sink.send_frame(frame);
+        }
+    }
+
+    /// A sign pattern with neither clear language (about half sign flips).
+    fn speak_mixed(&mut self, ms: usize) {
+        let pattern = [1000_i16, -1000, 1000, 1000];
+        let samples: Vec<i16> = (0..ms * 16).map(|i| pattern[i % pattern.len()]).collect();
+        for frame in samples.chunks(HZ as usize / 10) {
+            self.sink.send_frame(frame);
+        }
+    }
+
+    fn silence(&mut self, ms: usize) {
+        for _ in 0..ms / 100 {
+            self.sink.send_frame(&[0; HZ as usize / 10]);
         }
     }
 
@@ -431,152 +547,8 @@ async fn a_session_too_slow_for_the_take_is_dropped_without_blocking_the_tap() {
     }
 }
 
-#[tokio::test]
-async fn auto_replays_what_it_held_back_once_the_language_is_clear() {
-    let heard = Arc::new(AtomicUsize::new(0));
-    let mut take = Take::start(
-        "auto",
-        Scripted {
-            language_at: 3 * RATE,
-            heard: heard.clone(),
-            ..Default::default()
-        },
-    );
-    take.speak(2);
-    take.caught_up();
-    assert_eq!(heard.load(Ordering::SeqCst), 0, "no session yet");
-    take.speak(2);
-    take.stop();
-    let result = take.result_for("auto", &CancellationToken::new()).await;
-    assert_eq!(result.unwrap().language, "bn");
-    assert_eq!(heard.load(Ordering::SeqCst), LEAD + 4 * RATE);
-}
-
-#[tokio::test]
-async fn auto_without_a_clear_language_leaves_the_take_to_the_recording() {
-    // Key-up before it settles, and a take that never does.
-    for seconds in [2, AUTO_MAX / RATE + 1] {
-        let heard = Arc::new(AtomicUsize::new(0));
-        let script = Scripted {
-            heard: heard.clone(),
-            ..Default::default()
-        };
-        let mut take = Take::start("auto", script);
-        take.speak(seconds);
-        if seconds <= AUTO_MAX / RATE {
-            take.caught_up();
-        }
-        take.sink.finalize(0);
-        let result = take.result_for("auto", &CancellationToken::new()).await;
-        assert_eq!(result, None, "{seconds} s");
-        assert_eq!(heard.load(Ordering::SeqCst), 0, "no session");
-        assert!(take.partials().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn a_final_is_taken_once_and_only_for_the_same_request() {
-    let finished = || {
-        let mut take = Take::start("en", Scripted::default());
-        take.speak(1);
-        take.stop();
-        take
-    };
-    let cancel = CancellationToken::new();
-
-    let take = finished();
-    assert!(take.result().await.is_some());
-    assert_eq!(take.result().await, None, "already taken");
-
-    let take = finished();
-    assert_eq!(take.result_for("bn", &cancel).await, None, "language");
-
-    let take = finished();
-    let other = |_: &str| vec!["Another".to_string()];
-    let result = take.finals.take(TAKE, "en", other, &cancel).await;
-    assert_eq!(result, None, "dictionary");
-
-    let take = finished();
-    let phrases = |_: &str| vec!["Voicetypr".to_string()];
-    let result = take.finals.take(TAKE + 1, "en", phrases, &cancel).await;
-    assert_eq!(result, None, "another take");
-    assert!(take.result().await.is_some(), "still its own take's");
-}
-
-#[tokio::test]
-async fn cancelling_the_wait_stops_a_session_still_finishing() {
-    let alive = Arc::new(AtomicUsize::new(0));
-    let mut take = Take::start(
-        "en",
-        Scripted {
-            push: settling(Duration::from_millis(30)),
-            alive: alive.clone(),
-            ..Default::default()
-        },
-    );
-    take.speak(2);
-    take.stop();
-    let cancel = CancellationToken::new();
-    cancel.cancel();
-    let began = Instant::now();
-    assert_eq!(take.result_for("en", &cancel).await, None);
-    wait_until(|| alive.load(Ordering::SeqCst) == 0);
-    assert!(began.elapsed() < Duration::from_millis(400));
-}
-
-#[test]
-fn a_new_take_forgets_only_abandoned_ones() {
-    let finals = Finals::default();
-    let stop = || Arc::new(AtomicBool::new(false));
-    let (gone, queued) = (stop(), stop());
-    let _one = finals.register(1, "en", gone.clone(), |_| false);
-    let _two = finals.register(2, "en", queued.clone(), |_| false);
-    let _three = finals.register(3, "en", stop(), |older| older == 1);
-    assert!(!finals.contains(1) && finals.contains(2) && finals.contains(3));
-    assert!(gone.load(Ordering::SeqCst), "its session ends");
-    assert!(
-        !queued.load(Ordering::SeqCst),
-        "a queued take keeps its own"
-    );
-    finals.discard(2);
-    assert!(!finals.contains(2));
-    assert!(queued.load(Ordering::SeqCst), "discard ends its session");
-}
-
-#[tokio::test]
-async fn unloading_during_or_after_finish_rejects_the_final() {
-    // Revoked right inside finish() never publishes a final.
-    let revoked_in_finish = Arc::new(AtomicBool::new(false));
-    let trip = revoked_in_finish.clone();
-    let mut take = Take::start(
-        "en",
-        Scripted {
-            revoked: revoked_in_finish,
-            finish: Box::new(move || {
-                trip.store(true, Ordering::SeqCst);
-                vec![Event::Commit(words("late text."))]
-            }),
-            ..Default::default()
-        },
-    );
-    take.speak(1);
-    take.stop();
-    assert_eq!(take.result().await, None, "revoked during finish");
-
-    // Revoked after finish() while waiting in FINALS is rejected on take().
-    let revoked_after = Arc::new(AtomicBool::new(false));
-    let mut take = Take::start(
-        "en",
-        Scripted {
-            revoked: revoked_after.clone(),
-            ..Default::default()
-        },
-    );
-    take.speak(1);
-    take.stop();
-    revoked_after.store(true, Ordering::SeqCst);
-    assert_eq!(take.result().await, None, "revoked after finish");
-}
+#[path = "switch_tests.rs"]
+mod switch_tests;
 
 #[tokio::test]
 async fn abandoning_an_active_preview_clears_frozen_words_once() {

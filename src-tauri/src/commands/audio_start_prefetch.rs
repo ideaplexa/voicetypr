@@ -62,13 +62,15 @@ fn spawn_local(
 ) {
     let state = app.state::<AppState>();
     let whisper = config.current_engine == "whisper";
-    if !whisper && config.current_engine != "parakeet" {
+    let tinyasr = config.current_engine == "tinyasr";
+    if !whisper && config.current_engine != "parakeet" && !tinyasr {
         return;
     }
     // The macOS stream owns its own load and warm. Windows previews only
     // borrow a resident ONNX session and therefore still need prefetch.
     #[cfg(target_os = "macos")]
     if !whisper
+        && !tinyasr
         && !crate::recording::headless::is(generation)
         && state.recording_live_preview.load(AtomicOrdering::SeqCst)
         && super::preview::parakeet_stream_engine_for_app(app, &config.current_model).is_some()
@@ -77,6 +79,8 @@ fn spawn_local(
     }
     let app = app.clone();
     let model = config.current_model.clone();
+    let requested = config.speech_language.clone();
+    let spoken = config.spoken_languages.clone();
     let interrupt = interrupt.clone();
     state.pending_start.with_active(&state, generation, || {
         tokio::spawn(async move {
@@ -92,6 +96,11 @@ fn spawn_local(
             }
             if whisper {
                 prefetch_whisper(&app, &model, generation).await;
+                return;
+            }
+            if tinyasr {
+                prefetch_tinyasr(&app, generation, requested, spoken).await;
+                drop(turn);
                 return;
             }
             #[cfg(any(
@@ -145,6 +154,26 @@ async fn load_if_cold(
     if cold && active(state, generation) {
         load.await;
     }
+}
+
+async fn prefetch_tinyasr(
+    app: &AppHandle,
+    generation: u64,
+    requested: String,
+    spoken: Vec<String>,
+) {
+    let Ok(dir) = crate::tinyasr::manager::root(app) else {
+        return;
+    };
+    let app = app.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let cancelled = || !active(&app.state::<AppState>(), generation);
+        if cancelled() {
+            return;
+        }
+        let _ = crate::tinyasr::engine::lock().warm(&dir, &requested, &spoken, cancelled);
+    })
+    .await;
 }
 
 async fn prefetch_whisper(app: &AppHandle, model: &str, generation: u64) {

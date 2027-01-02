@@ -28,6 +28,14 @@ pub static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!("catalog.json")).expect("embedded TinyASR catalog")
 });
 
+impl Asset {
+    /// Whether this pack's recognizer can also write English (measured: `bn`
+    /// 19.2% WER, `hi-mr-ur` 12.8%; `fr-de` 72%, `ar` 99.9%).
+    pub fn writes_english(&self) -> bool {
+        matches!(self.id.as_str(), "bn" | "hi-mr-ur")
+    }
+}
+
 pub fn pack(id: &str) -> Result<&'static Asset, &'static str> {
     if (1..=64).contains(&id.len())
         && id
@@ -60,6 +68,11 @@ fn pack_priority(language: &str, pack: &Asset) -> (u8, usize) {
         _ => 0,
     };
     (tier, pack.languages.len())
+}
+
+/// Whether the installed pack that serves `language` can also write English.
+pub fn writes_english(language: &str, installed: impl Fn(&Asset) -> bool) -> bool {
+    matching(language, installed).is_some_and(Asset::writes_english)
 }
 
 pub fn matching(language: &str, installed: impl Fn(&Asset) -> bool) -> Option<&'static Asset> {
@@ -124,6 +137,16 @@ mod tests {
         ] {
             assert!(pack(invalid).is_err());
         }
+    }
+    #[test]
+    fn writes_english_follows_the_installed_pack() {
+        assert!(writes_english("bn", |p| p.id == "bn"));
+        assert!(!writes_english("bn", |p| p.id == "gu-bn-pa-si-or-as"));
+        assert!(writes_english("hi", |p| p.id == "hi-mr-ur"));
+        assert!(writes_english("mr", |p| p.id == "hi-mr-ur"));
+        assert!(!writes_english("de", |_| true));
+        assert!(!writes_english("ar", |_| true));
+        assert!(!writes_english("hi", |_| false));
     }
     #[test]
     fn match_only_installed_packs() {

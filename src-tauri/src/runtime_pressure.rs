@@ -78,8 +78,18 @@ enum Cache {
     Polish,
     Light,
     RemoteWhisper,
+    TinyAsr,
     Whisper,
     Parakeet,
+}
+
+/// TinyASR keeps at most one pack under warning pressure and none under
+/// critical pressure: never hold two packs when memory is tight.
+fn tinyasr_keep(level: Pressure) -> usize {
+    match level {
+        Pressure::Critical => 0,
+        _ => 1,
+    }
 }
 
 fn plan(level: Pressure, selected: &str, idle: bool) -> impl Iterator<Item = Cache> {
@@ -91,7 +101,7 @@ fn plan(level: Pressure, selected: &str, idle: bool) -> impl Iterator<Item = Cac
         // With a cloud or remote selection both local engines are alternates.
         _ => &[Whisper, Parakeet],
     };
-    [Polish, Light, RemoteWhisper]
+    [Polish, Light, RemoteWhisper, TinyAsr]
         .into_iter()
         .chain(engines.iter().copied())
         .filter(move |_| idle && level != Pressure::Normal)
@@ -172,6 +182,15 @@ async fn evict(app: &AppHandle, level: Pressure, current: impl Fn() -> bool) -> 
             Cache::RemoteWhisper => crate::remote::lifecycle::remote_whisper_cache_handle()
                 .and_then(|cache| cache.try_lock().ok().map(|mut cache| cache.evict_idle()))
                 .unwrap_or_default(),
+            Cache::TinyAsr => match crate::tinyasr::engine::try_lock() {
+                Some(mut engine) => engine.evict_packs(tinyasr_keep(level)),
+                // A live session or detached worker holds the engine: retry
+                // once it is free instead of blocking the async worker.
+                None => {
+                    outcome = Outcome::Deferred;
+                    0
+                }
+            },
             Cache::Whisper => evict_whisper(app).await,
             Cache::Parakeet => match app.try_state::<ParakeetManager>() {
                 Some(manager) => manager.evict_idle_models(app).await,

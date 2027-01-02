@@ -1,28 +1,33 @@
-//! Live TinyASR: one streaming [`Session`] beside the recording, on its own
-//! thread. Its words are the preview, and its finished text spares the take a
-//! second decode at key-up. Anything that could leave the session with less
+//! Live TinyASR: one streaming [`tinyasr::Session`] beside the recording, on its
+//! own thread. Its words are the preview, and its finished text spares the take
+//! a second decode at key-up. Anything that could leave the session with less
 //! than the whole recording ends it without a final, and the take decodes its
 //! WAV as if there had been no preview.
 
 mod finals;
+mod input;
+mod packs;
+mod session;
+mod shared;
+mod take;
 mod transcript;
+mod worker;
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 
-use tinyasr::{Event, Options, Session};
-use tokio::sync::oneshot;
-
-use super::engine::{self, context_phrases, Detector, BEAM, DEFAULT_CONTEXT_SCORE};
-use crate::audio::normalizer::peak_normalization_gain;
+use super::splitter;
 use crate::audio::resampler::StreamingResampler;
-use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink};
 use crate::transcription::stream::TranscriptionStreamEvent;
-use crate::writing::WritingSettings;
+
 pub(crate) use finals::{Final, Finals, FINALS};
-use transcript::Transcript;
+use input::Input;
+pub(crate) use packs::Packs;
+use packs::Recognizer;
+pub(crate) use shared::LiveSink;
+use shared::Shared;
+use worker::Worker;
 
 const RATE: usize = 16_000;
 /// Silence before the audio, as the batch decode has: it settles the speech
@@ -39,10 +44,10 @@ const MAX_BEHIND: usize = 30;
 /// measured, the session then drops words the batch decode still hears.
 const QUIETEST: f32 = 0.002;
 
-/// An `auto` take is checked every second, needs this much speech, and keeps
-/// its preview only if the language is known by the last one.
-const AUTO_STEP: usize = RATE;
-const AUTO_SPEECH: usize = 2 * RATE;
+/// An `auto` take is checked every 0.25 s from 1.0 s of speech, and keeps its
+/// preview only if the language is known by the last check (10 s).
+const AUTO_MIN_SPEECH: usize = splitter::MIN_STRETCH_SPEECH;
+const AUTO_STEP: usize = splitter::CHECK_STEP;
 const AUTO_MAX: usize = 10 * RATE;
 
 type Emit = Arc<dyn Fn(TranscriptionStreamEvent) + Send + Sync>;
@@ -58,258 +63,6 @@ enum End {
     /// Cancelled, abandoned, or the recorder went away.
     Stopped,
     Failed(&'static str),
-}
-
-/// What the worker needs of a recognition session.
-trait Decoder {
-    fn push(&mut self, audio: &[f32]) -> Vec<Event>;
-    fn finish(&mut self) -> Vec<Event>;
-    /// The pack was unloaded: end now and let go of it.
-    fn revoked(&self) -> bool;
-    /// Token tripped when the loaded pack is unloaded.
-    fn revocation(&self) -> Arc<AtomicBool>;
-}
-
-/// A session borrows its models, so it is lent to `stream` instead of returned.
-type Stream<'a> = &'a mut dyn FnMut(&mut dyn Decoder, Vec<String>);
-
-trait Recognizer: Send + 'static {
-    /// The language of an `auto` take; `None` to hear more, which it may not
-    /// answer once `last`.
-    fn language(&mut self, heard: &[f32], last: bool) -> Result<Option<String>, &'static str>;
-    /// Runs `stream` on a session, with the dictionary phrases it was given.
-    fn open(&mut self, language: &str, stream: Stream<'_>) -> Result<(), &'static str>;
-}
-
-/// The installed packs, through the shared engine.
-pub(crate) struct Packs {
-    pub dir: PathBuf,
-    /// Read on the worker: it may wait for the take's start app.
-    pub vocabulary: Box<dyn Fn() -> WritingSettings + Send>,
-    detector: Option<Detector>,
-}
-
-impl Packs {
-    pub(crate) fn new(
-        dir: PathBuf,
-        vocabulary: impl Fn() -> WritingSettings + Send + 'static,
-    ) -> Self {
-        Self {
-            dir,
-            vocabulary: Box::new(vocabulary),
-            detector: None,
-        }
-    }
-}
-
-struct PackSession<'m> {
-    session: Session<'m>,
-    revoked: Arc<AtomicBool>,
-}
-
-impl Decoder for PackSession<'_> {
-    fn push(&mut self, audio: &[f32]) -> Vec<Event> {
-        self.session.push(audio)
-    }
-    fn finish(&mut self) -> Vec<Event> {
-        self.session.finish()
-    }
-    fn revoked(&self) -> bool {
-        self.revoked.load(Ordering::SeqCst)
-    }
-    fn revocation(&self) -> Arc<AtomicBool> {
-        self.revoked.clone()
-    }
-}
-
-impl Recognizer for Packs {
-    fn language(&mut self, heard: &[f32], _last: bool) -> Result<Option<String>, &'static str> {
-        if self.detector.is_none() {
-            self.detector = Some(engine::lock().detector(&self.dir)?);
-        }
-        let Some(detector) = &self.detector else {
-            return Ok(None);
-        };
-        if let Some(only) = detector.only() {
-            return Ok(Some(only.to_owned()));
-        }
-        if heard.is_empty() || detector.speech(heard) < AUTO_SPEECH {
-            return Ok(None);
-        }
-        // Only commit an auto-detected language live when LID is confident;
-        // an uncertain prefix stays on full-recording batch LID at stop.
-        Ok(detector.confident(heard))
-    }
-
-    fn open(&mut self, language: &str, stream: Stream<'_>) -> Result<(), &'static str> {
-        self.detector = None;
-        let loaded = engine::lock().load(&self.dir, language)?;
-        let phrases = context_phrases(&(self.vocabulary)(), language);
-        let options = Options {
-            beam: BEAM,
-            ..Options::default()
-        };
-        let mut session = Session::new(&loaded.models, language, options)
-            .map_err(|_| "Unsupported TinyASR language")?;
-        if !phrases.is_empty() {
-            let phrases: Vec<&str> = phrases.iter().map(String::as_str).collect();
-            session.set_context_phrases(&phrases, DEFAULT_CONTEXT_SCORE);
-        }
-        let revoked = loaded.revoked;
-        stream(&mut PackSession { session, revoked }, phrases);
-        Ok(())
-    }
-}
-
-/// What the recorder's sink and the worker share.
-struct Shared {
-    session_id: u64,
-    /// Ends the work. The finals registry trips it too, when nobody waits for the text.
-    stop: Arc<AtomicBool>,
-    /// Ends the preview only. Held while publishing, so none follows a stop.
-    closed: Mutex<bool>,
-    revision: AtomicU64,
-    /// At least one partial was sent to the pill, so abandonment must clear it.
-    published: AtomicBool,
-    /// A sentence is final. Until one is, finishing decodes the whole take once
-    /// more: the batch decode does the same work and starts sooner.
-    settled: AtomicBool,
-    /// Messages sent and not yet taken by the worker.
-    queued: AtomicUsize,
-    emit: Emit,
-}
-
-impl Shared {
-    fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
-    }
-
-    fn close(&self) {
-        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    }
-
-    fn next_revision(&self) -> u64 {
-        self.revision.fetch_add(1, Ordering::SeqCst) + 1
-    }
-
-    fn publish(&self, committed: &str, tentative: &str) {
-        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
-        if *closed || self.stopped() {
-            return;
-        }
-        self.published.store(true, Ordering::SeqCst);
-        (self.emit)(TranscriptionStreamEvent::Partial {
-            session_id: self.session_id,
-            revision: self.next_revision(),
-            committed: committed.to_owned(),
-            tentative: tentative.to_owned(),
-        });
-    }
-
-    fn close_and_cancel(&self, only_if_published: bool) {
-        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
-        if *closed {
-            return;
-        }
-        *closed = true;
-        if !only_if_published || self.published.swap(false, Ordering::SeqCst) {
-            (self.emit)(TranscriptionStreamEvent::Cancelled {
-                session_id: self.session_id,
-                revision: self.next_revision(),
-            });
-        }
-    }
-
-    fn failed(&self, reason: &'static str) {
-        log::warn!("TinyASR live session ended, the recording decides: {reason}");
-        crate::commands::dictation_telemetry::preview_stream_failed(self.session_id);
-        self.close_and_cancel(true);
-    }
-}
-
-/// The recorder tap's end: it only copies and queues, and never waits.
-pub(crate) struct LiveSink {
-    audio: Option<SyncSender<Msg>>,
-    pending: Vec<i16>,
-    message: usize,
-    shared: Arc<Shared>,
-}
-
-impl LiveSink {
-    /// The session can no longer hear the whole recording.
-    fn give_up(&mut self, reason: &'static str) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        self.audio = None;
-        self.shared.failed(reason);
-    }
-
-    fn end(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        self.shared.close();
-        self.audio = None;
-    }
-
-    fn send(&mut self, msg: Msg) {
-        let Some(audio) = &self.audio else { return };
-        self.shared.queued.fetch_add(1, Ordering::SeqCst);
-        match audio.try_send(msg) {
-            Ok(()) => {}
-            Err(mpsc::TrySendError::Full(_)) => self.give_up("too far behind the recording"),
-            // The worker ended by itself and has said why.
-            Err(mpsc::TrySendError::Disconnected(_)) => self.end(),
-        }
-    }
-}
-
-impl StreamTapSink for LiveSink {
-    fn send_frame(&mut self, samples: &[i16]) {
-        if self.audio.is_none() {
-            return;
-        }
-        self.pending.extend_from_slice(samples);
-        if self.pending.len() >= self.message {
-            let next = Vec::with_capacity(self.pending.capacity());
-            let audio = std::mem::replace(&mut self.pending, next);
-            self.send(Msg::Audio(audio));
-        }
-    }
-
-    /// The text goes to [`FINALS`], so the tap never waits for a decode.
-    fn finalize(&mut self, dropped_frames: u64) -> Option<StreamTapFinal> {
-        self.shared.close();
-        // Already over: the worker has ended or given up.
-        self.audio.as_ref()?;
-        if dropped_frames > 0 {
-            self.give_up("the recorder dropped audio");
-        } else if self.shared.queued.load(Ordering::SeqCst) > MAX_BEHIND {
-            self.give_up("too far behind at the stop");
-        } else if !self.shared.settled.load(Ordering::SeqCst) {
-            self.end();
-        } else {
-            let rest = std::mem::take(&mut self.pending);
-            if !rest.is_empty() {
-                self.send(Msg::Audio(rest));
-            }
-            self.send(Msg::Finish);
-            self.audio = None;
-        }
-        None
-    }
-
-    fn cancel(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        self.audio = None;
-        self.shared.close_and_cancel(false);
-    }
-}
-
-impl Drop for LiveSink {
-    fn drop(&mut self) {
-        // Still open: the recorder went away without an end.
-        if self.audio.is_some() {
-            self.end();
-        }
-    }
 }
 
 /// Starts the worker for one take; never blocks the caller. `requested` is the
@@ -390,168 +143,8 @@ fn open_with(
     })
 }
 
-/// The take's audio at 16 kHz mono, in order and complete, or an [`End`].
-struct Input {
-    audio: Receiver<Msg>,
-    resampler: Option<StreamingResampler>,
-    channels: usize,
-    ended: bool,
-    /// The loudest sample so far.
-    peak: f32,
-    shared: Arc<Shared>,
-}
-
-impl Input {
-    /// `None` once the whole recording has been given out.
-    fn next(&mut self) -> Result<Option<Vec<f32>>, End> {
-        if self.ended {
-            return Ok(None);
-        }
-        let msg = self.audio.recv().map_err(|_| End::Stopped)?;
-        self.shared.queued.fetch_sub(1, Ordering::SeqCst);
-        if self.shared.stopped() {
-            return Err(End::Stopped);
-        }
-        let resampled = match (msg, self.resampler.take()) {
-            (Msg::Audio(audio), None) => Ok(mono(&audio, self.channels)),
-            (Msg::Audio(audio), Some(mut resampler)) => {
-                let out = resampler.push(&mono(&audio, self.channels));
-                self.resampler = Some(resampler);
-                out
-            }
-            (Msg::Finish, resampler) => {
-                self.ended = true;
-                // The resampler still holds the last words' end.
-                resampler.map_or(Ok(Vec::new()), StreamingResampler::finish)
-            }
-        };
-        let mut audio = resampled.map_err(|_| End::Failed("cannot resample the audio"))?;
-        self.level(&mut audio);
-        if self.ended && self.peak < QUIETEST {
-            return Err(End::Failed("too quiet"));
-        }
-        Ok(Some(audio))
-    }
-
-    /// The recording's own peak gain, as far as it is known by now. Without it
-    /// the session misses words of a quiet speaker that the batch decode hears.
-    fn level(&mut self, audio: &mut [f32]) {
-        self.peak = audio.iter().fold(self.peak, |peak, x| peak.max(x.abs()));
-        let gain = peak_normalization_gain(self.peak, true);
-        for x in audio {
-            *x = (*x * gain).clamp(-1.0, 1.0);
-        }
-    }
-}
-
-fn mono(samples: &[i16], channels: usize) -> Vec<f32> {
-    samples
-        .chunks(channels)
-        .map(|f| f.iter().map(|s| f32::from(*s) / 32768.0).sum::<f32>() / f.len() as f32)
-        .collect()
-}
-
-struct Worker {
-    input: Input,
-    requested: String,
-    shared: Arc<Shared>,
-}
-
-impl Worker {
-    fn run(mut self, mut recognizer: impl Recognizer, done: oneshot::Sender<Final>) {
-        match self.recognize(&mut recognizer) {
-            // An empty text is not proof of silence: the batch decode decides.
-            Ok(result) if result.text.is_empty() => {}
-            Ok(result) => drop(done.send(result)),
-            Err(End::Stopped) => {}
-            Err(End::Failed(reason)) => self.shared.failed(reason),
-        }
-    }
-
-    fn recognize(&mut self, recognizer: &mut impl Recognizer) -> Result<Final, End> {
-        let (language, held) = if self.requested == "auto" {
-            self.listen(recognizer)?
-        } else {
-            (self.requested.clone(), Vec::new())
-        };
-        let mut result = Err(End::Stopped);
-        recognizer
-            .open(&language, &mut |decoder, phrases| {
-                let revoked = decoder.revocation();
-                result = self.stream(decoder, &held).map(|text| Final {
-                    text,
-                    language: language.clone(),
-                    phrases,
-                    revoked,
-                });
-            })
-            .map_err(End::Failed)?;
-        result
-    }
-
-    /// Holds the audio back until its language is known.
-    fn listen(&mut self, recognizer: &mut impl Recognizer) -> Result<(String, Vec<f32>), End> {
-        let mut held = Vec::new();
-        let mut next_check = 0;
-        loop {
-            while held.len() >= next_check {
-                let heard = &held[..next_check];
-                let last = next_check >= AUTO_MAX;
-                if let Some(language) = recognizer.language(heard, last).map_err(End::Failed)? {
-                    return Ok((language, held));
-                }
-                if last {
-                    return Err(End::Failed("no language heard"));
-                }
-                next_check += AUTO_STEP;
-            }
-            match self.input.next()? {
-                Some(audio) => held.extend(audio),
-                // Stopped before the language was clear: not a failure.
-                None => return Err(End::Stopped),
-            }
-        }
-    }
-
-    fn stream(&mut self, decoder: &mut dyn Decoder, held: &[f32]) -> Result<String, End> {
-        let mut transcript = Transcript::default();
-        transcript.apply(decoder.push(&[0.0; LEAD]));
-        for audio in held.chunks(STEP) {
-            self.feed(decoder, &mut transcript, audio)?;
-        }
-        while let Some(audio) = self.input.next()? {
-            self.feed(decoder, &mut transcript, &audio)?;
-        }
-        transcript.apply(decoder.finish());
-        if self.shared.stopped() {
-            return Err(End::Stopped);
-        }
-        if decoder.revoked() {
-            return Err(End::Failed("the pack was unloaded"));
-        }
-        Ok(transcript.into_final())
-    }
-
-    fn feed(
-        &self,
-        decoder: &mut dyn Decoder,
-        transcript: &mut Transcript,
-        audio: &[f32],
-    ) -> Result<(), End> {
-        if self.shared.stopped() {
-            return Err(End::Stopped);
-        }
-        if decoder.revoked() {
-            return Err(End::Failed("the pack was unloaded"));
-        }
-        if transcript.apply(decoder.push(audio)) {
-            let settled = !transcript.committed.is_empty();
-            self.shared.settled.store(settled, Ordering::SeqCst);
-            self.shared
-                .publish(&transcript.committed, &transcript.tentative);
-        }
-        Ok(())
-    }
+fn log_switch(from: &str, to: &str, switches: usize) {
+    log::info!("TinyASR live language switch: from={from} to={to} switches={switches}");
 }
 
 #[cfg(test)]
