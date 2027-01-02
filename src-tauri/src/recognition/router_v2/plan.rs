@@ -25,7 +25,7 @@ fn coverage_cloud_model(engine: &PlannedEngine) -> Option<&str> {
     (engine.compute == ComputeTarget::Cloud).then_some(engine.model.as_str())
 }
 
-pub(super) fn covers_planned(engine: &PlannedEngine, language: &str) -> bool {
+pub(crate) fn covers_planned(engine: &PlannedEngine, language: &str) -> bool {
     let language = language_base(language);
     crate::menu::languages::supported(&engine.model, &engine.engine, coverage_cloud_model(engine))
         .iter()
@@ -91,22 +91,6 @@ fn ready_and_covers_language(facts: &Facts<'_>, choice: &Choice, language: &str)
     }
 }
 
-/// Cheap pre-check used by the stop path: when the primary already covers
-/// every declared language the plan can only be `SingleMultilingualEngine`.
-/// Cloud callers pass the concrete selected API model when one is known.
-pub(crate) fn engine_covers_all(
-    engine: &str,
-    model: &str,
-    cloud_model: Option<&str>,
-    spoken: &[String],
-) -> bool {
-    let mut planned = PlannedEngine::runtime(engine, model);
-    if let Some(cloud_model) = cloud_model.filter(|_| planned.compute == ComputeTarget::Cloud) {
-        planned.model = cloud_model.to_owned();
-    }
-    covers_all(&planned, spoken)
-}
-
 fn automatic_choice(choice: &Choice) -> bool {
     !matches!(
         choice.reason,
@@ -129,8 +113,8 @@ pub(super) fn same_engine(a: &PlannedEngine, b: &PlannedEngine) -> bool {
 }
 
 fn fast_multilingual_cover(facts: &Facts<'_>, spoken: &[String]) -> Option<Choice> {
-    // A Whisper model is a useful mismatch alternate, but its known long-take
-    // loss means it is not silently promoted over a fast primary. Parakeet's
+    // A Whisper model is a useful alternate, but its known long-take loss
+    // means it is not silently promoted over a fast primary. Parakeet's
     // multilingual models do not have that loss, so a downloaded one that
     // covers every declared language can be the zero-reroute plan.
     for language in spoken {

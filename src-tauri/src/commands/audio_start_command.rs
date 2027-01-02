@@ -218,6 +218,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
     };
     crate::recording::headless::apply(recording_generation, &mut config);
     let headless = crate::recording::headless::is(recording_generation);
+    let audio_plan = super::audio_plan::fix_plan_at_key_down(&app, &config, recording_generation);
     if route.direct() && !route.admits(&app, &config.current_engine) {
         return start_cleanup::fail_start(
             &app,
@@ -357,6 +358,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         start_cleanup::CaptureSetup {
             config: &config,
             preview: &preview,
+            plan: &audio_plan,
             path: &audio_path,
             microphone: selected_microphone,
             route,

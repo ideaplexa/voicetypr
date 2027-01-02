@@ -30,6 +30,20 @@ pub(crate) fn set_language(take: TakeId, resolution: LanguageResolution) {
     super::queue::set_language(take, resolution);
 }
 
+/// The front-door audio routing plan fixed at key-down for this take.
+pub(crate) fn set_audio_plan(
+    take: TakeId,
+    plan: crate::recognition::audio_routing::AudioRoutingPlan,
+) {
+    super::queue::set_audio_plan(take.generation(), plan);
+}
+
+pub(crate) fn audio_plan(
+    take: TakeId,
+) -> Option<crate::recognition::audio_routing::AudioRoutingPlan> {
+    super::queue::audio_plan(take.generation())
+}
+
 /// What the take did with the user's language. The outcome model presents a
 /// resolution that is not honoured as a note on the delivered take (VOIC-26).
 #[cfg_attr(not(test), allow(dead_code))]

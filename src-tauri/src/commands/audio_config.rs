@@ -15,8 +15,6 @@ pub struct RecordingConfig {
     pub current_engine: String,
     /// Every language the user declared, speech_language first.
     pub spoken_languages: Vec<String>,
-    /// Active Auto-Router v2 retry is opt-in; false evaluates shadow-only.
-    pub auto_router_v2_reroute_enabled: bool,
     /// The language the source is asked for (see `language` for why).
     pub speech_language: String,
     /// The user's language against the active source.
@@ -127,10 +125,6 @@ impl RecordingConfig {
                     crate::commands::settings::normalize_spoken_languages(spoken, &speech_language)
                 })
                 .unwrap_or_else(|| vec![speech_language.clone()]),
-            auto_router_v2_reroute_enabled: store
-                .get("auto_router_v2_reroute_enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
             speech_language,
             transcription_task,
             final_text_language,

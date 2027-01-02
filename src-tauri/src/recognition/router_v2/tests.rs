@@ -166,108 +166,8 @@ fn cloud_alternates_fail_closed_when_cloud_is_not_allowed() {
         .any(|choice| choice.engine == "soniox" && choice.compute == ComputeTarget::Cloud));
 }
 
-fn v2_turbo_plan(spoken: &[&str], language: &str) -> MultiLanguagePlan {
-    let downloaded = downloaded(&[V2, TURBO]);
-    // The user's already-selected retired V2 keeps dictating while Turbo is
-    // the ready alternate for the other spoken languages.
-    plan_multilingual_for_primary(
-        &facts(language, spoken, &downloaded, &[], false),
-        local("parakeet", V2),
-    )
-}
-
-fn rerouted(plan: &MultiLanguagePlan, text: &str) -> RerouteDecision {
-    evaluate_reroute(plan, text, "en", 5_000)
-}
-
 #[test]
-fn short_and_long_takes_keep_the_primary() {
-    let plan = v2_turbo_plan(&["en", "de"], "en");
-    assert_eq!(rerouted(&plan, "der die"), RerouteDecision::Keep);
-    let long = evaluate_reroute(
-        &plan,
-        "der die und das ist nicht eine lange aufnahme",
-        "en",
-        REROUTE_MAX_AUDIO_MS + 1,
-    );
-    assert_eq!(long, RerouteDecision::Keep);
-}
-
-#[test]
-fn valid_english_with_code_and_jargon_keeps_the_primary() {
-    let plan = v2_turbo_plan(&["en", "de"], "en");
-    let text = "please update the compiler pipeline and commit the refactor for strict types";
-    assert_eq!(rerouted(&plan, text), RerouteDecision::Keep);
-}
-
-#[test]
-fn german_function_words_reroute_from_english_only_v2_to_turbo() {
-    let plan = v2_turbo_plan(&["en", "de"], "en");
-    let decision = rerouted(&plan, "der die und das ist nicht ein einfacher satz");
-    let Some((target, reason, language)) = decision.reroute() else {
-        panic!("expected reroute, got {decision:?}");
-    };
-    assert_eq!(reason, RerouteReason::LanguageMismatch);
-    assert_eq!(language, "de");
-    assert_eq!(
-        (target.engine.as_str(), target.model.as_str()),
-        ("whisper", TURBO)
-    );
-}
-
-#[test]
-fn bengali_script_reroutes_to_a_covering_multilingual_alternate() {
-    let plan = v2_turbo_plan(&["en", "bn"], "en");
-    let decision = rerouted(&plan, "আমি বাংলা বলছি এবং এখন লিখছি");
-    let Some((target, reason, language)) = decision.reroute() else {
-        panic!("expected reroute, got {decision:?}");
-    };
-    assert_eq!(reason, RerouteReason::ScriptMismatch);
-    assert_eq!(language, "bn");
-    assert_eq!(
-        (target.engine.as_str(), target.model.as_str()),
-        ("whisper", TURBO)
-    );
-}
-
-#[test]
-fn hindi_script_reroutes_to_a_covering_multilingual_alternate() {
-    let plan = v2_turbo_plan(&["en", "hi"], "en");
-    let decision = rerouted(&plan, "मैं हिंदी बोल रहा हूँ और लिख रहा हूँ");
-    assert!(matches!(
-        decision.reroute(),
-        Some((_, RerouteReason::ScriptMismatch, "hi"))
-    ));
-}
-
-#[test]
-fn japanese_and_chinese_script_without_whitespace_reroutes() {
-    let japanese = v2_turbo_plan(&["en", "ja"], "en");
-    assert!(matches!(
-        rerouted(&japanese, "これは日本語です").reroute(),
-        Some((_, RerouteReason::ScriptMismatch, "ja"))
-    ));
-    let chinese = v2_turbo_plan(&["en", "zh"], "en");
-    assert!(matches!(
-        rerouted(&chinese, "我现在在说中文").reroute(),
-        Some((_, RerouteReason::ScriptMismatch, "zh"))
-    ));
-}
-
-#[test]
-fn no_ready_alternate_keeps_the_primary() {
-    let downloaded = downloaded(&[V2]);
-    let plan = plan_multilingual(&facts("en", &["en", "de"], &downloaded, &[], false));
-    assert_eq!(
-        rerouted(&plan, "der die und das ist nicht ein einfacher satz"),
-        RerouteDecision::Keep
-    );
-}
-
-#[test]
-fn privacy_reasons_are_static_and_local_never_automatically_crosses_to_cloud() {
-    assert_eq!(RerouteReason::LanguageMismatch.code(), "language_mismatch");
-    assert_eq!(RerouteReason::ScriptMismatch.code(), "script_mismatch");
+fn local_compute_never_automatically_crosses_to_cloud() {
     let whisper = local("whisper", TURBO);
     let soniox = cloud("soniox");
     assert!(automatic_target_allowed(
@@ -334,94 +234,6 @@ fn facts_language_is_normalized_before_v1_routing() {
                 false
             )),
             "{language:?} must route exactly like {canonical_language}"
-        );
-    }
-}
-
-#[test]
-fn ordinary_english_urls_and_identifiers_do_not_reroute_to_eu_alternates() {
-    let samples = [
-        "I want to do the deployment tomorrow",
-        "I want to do refactoring",
-        "I need to do benchmarks",
-        "What do I need to do?",
-        "I used to do yoga every morning",
-        "No, do a quick fix",
-        "Do a demo, no problem",
-        "I said no to a quick demo, do something else",
-        "https://example.com/do/to/i",
-        "foo_to_do_i",
-        "I have a plan as good as no alternative",
-        "if Dan is in the van",
-        "please open https://example.com/do/to/i now",
-        "please update foo_to_do_i now",
-    ];
-    for secondary in ["pl", "pt", "nl"] {
-        let spoken = ["en", secondary];
-        let plan = v2_turbo_plan(&spoken, "en");
-        for text in samples {
-            assert_eq!(
-                rerouted(&plan, text),
-                RerouteDecision::Keep,
-                "{text:?} must not reroute en/{secondary}"
-            );
-        }
-    }
-}
-
-#[test]
-fn genuine_polish_portuguese_and_dutch_sentences_still_reroute() {
-    for (secondary, text) in [
-        ("pl", "i to nie jest dobra decyzja dla nas"),
-        ("pt", "eu não vou para a escola com eles amanhã"),
-        ("nl", "dat is niet goed voor ons in het huis"),
-    ] {
-        let spoken = ["en", secondary];
-        let plan = v2_turbo_plan(&spoken, "en");
-        let decision = rerouted(&plan, text);
-        assert!(
-            matches!(
-                decision.reroute(),
-                Some((_, RerouteReason::LanguageMismatch, language)) if language == secondary
-            ),
-            "expected a {secondary} reroute, got {decision:?}"
-        );
-    }
-}
-
-#[test]
-fn uncovered_function_word_ties_keep_the_primary() {
-    let spoken = ["en", "de", "nl"];
-    let plan = v2_turbo_plan(&spoken, "en");
-    let tied = "der das ist die dat het in";
-    assert_eq!(rerouted(&plan, tied), RerouteDecision::Keep);
-}
-
-#[test]
-fn a_small_foreign_script_island_in_english_keeps_the_primary() {
-    let plan = v2_turbo_plan(&["en", "bn"], "en");
-    assert_eq!(
-        rerouted(&plan, "add বাংলা support to the header"),
-        RerouteDecision::Keep
-    );
-}
-
-#[test]
-fn hebrew_thai_and_tamil_scripts_reroute_when_they_dominate() {
-    for (language, text) in [
-        ("he", "אני מדבר עברית עכשיו"),
-        ("th", "ฉันกำลังพูดภาษาไทย"),
-        ("ta", "நான் தமிழ் பேசுகிறேன்"),
-    ] {
-        let spoken = ["en", language];
-        let plan = v2_turbo_plan(&spoken, "en");
-        let decision = rerouted(&plan, text);
-        assert!(
-            matches!(
-                decision.reroute(),
-                Some((_, RerouteReason::ScriptMismatch, found)) if found == language
-            ),
-            "expected a {language} script reroute, got {decision:?}"
         );
     }
 }
@@ -545,23 +357,6 @@ fn deepgram_nova2_is_not_an_alternate_for_a_nova3_only_language() {
             .any(|engine| engine.engine == "deepgram" && engine.model == "nova-3"),
         "Nova 3 should be a Bengali alternate: {alternates:?}"
     );
-}
-
-#[test]
-fn engine_covers_all_uses_the_concrete_cloud_model() {
-    let spoken = vec!["en".to_owned(), "bn".to_owned()];
-    assert!(!engine_covers_all(
-        "deepgram",
-        "deepgram",
-        Some("nova-2"),
-        &spoken
-    ));
-    assert!(engine_covers_all(
-        "deepgram",
-        "deepgram",
-        Some("nova-3"),
-        &spoken
-    ));
 }
 
 #[test]

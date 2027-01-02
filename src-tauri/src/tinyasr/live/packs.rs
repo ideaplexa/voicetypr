@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use tinyasr::{Event, Options, Session};
 
-use crate::tinyasr::engine::{self, context_phrases, Detector, BEAM, DEFAULT_CONTEXT_SCORE};
+use crate::tinyasr::engine::{
+    self, context_phrases, Detector, LanguageLock, BEAM, DEFAULT_CONTEXT_SCORE,
+};
 use crate::tinyasr::splitter::{self, Speech};
 use crate::writing::WritingSettings;
 
@@ -36,6 +38,12 @@ pub(super) trait Recognizer: Send + 'static {
     /// Speech detector for pause-boundary switching; `None` when the take
     /// cannot switch languages (one candidate, or an explicit language).
     fn speech(&mut self) -> Option<Box<dyn Speech>>;
+    /// The shared detector lock, for a cross-engine session.
+    fn language_lock(&mut self) -> Result<Option<Arc<dyn LanguageLock>>, &'static str>;
+    /// Dictionary phrases for `language`, for final validation.
+    fn phrases(&mut self, language: &str) -> Vec<String>;
+    /// Token tripped when the loaded TinyASR packs are unloaded.
+    fn revocation(&mut self) -> Arc<AtomicBool>;
 }
 
 /// The installed packs, through the shared engine.
@@ -44,7 +52,7 @@ pub(crate) struct Packs {
     /// Read on the worker: it may wait for the take's start app.
     pub vocabulary: Box<dyn Fn() -> WritingSettings + Send>,
     spoken_languages: Vec<String>,
-    detector: Option<Detector>,
+    detector: Option<Arc<Detector>>,
 }
 
 impl Packs {
@@ -59,6 +67,20 @@ impl Packs {
             spoken_languages,
             detector: None,
         }
+    }
+
+    fn ensure_detector(&mut self) -> Result<(), &'static str> {
+        if self.detector.is_none() {
+            let detector = engine::lock().detector(&self.dir, &self.spoken_languages)?;
+            self.detector = Some(Arc::new(detector));
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> Option<Arc<dyn LanguageLock>> {
+        self.detector
+            .clone()
+            .map(|detector| detector as Arc<dyn LanguageLock>)
     }
 }
 
@@ -82,21 +104,22 @@ impl Decoder for PackSession<'_> {
     }
 }
 
-struct PacksLid<'a> {
-    detector: Option<&'a Detector>,
+pub(super) struct SharedLid {
+    pub(super) lock: Option<Arc<dyn LanguageLock>>,
 }
 
-impl LanguageId for PacksLid<'_> {
+impl LanguageId for SharedLid {
     fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
-        Ok(self.detector.and_then(|detector| detector.confident(heard)))
+        match &self.lock {
+            Some(lock) => lock.lock_spoken(heard),
+            None => Ok(None),
+        }
     }
 }
 
 impl Recognizer for Packs {
     fn language(&mut self, heard: &[f32], _last: bool) -> Result<Option<String>, &'static str> {
-        if self.detector.is_none() {
-            self.detector = Some(engine::lock().detector(&self.dir, &self.spoken_languages)?);
-        }
+        self.ensure_detector()?;
         Ok(self
             .detector
             .as_ref()
@@ -104,6 +127,7 @@ impl Recognizer for Packs {
     }
 
     fn open(&mut self, language: &str, stream: Stream<'_>) -> Result<(), &'static str> {
+        let lock = self.lock();
         let loaded = engine::lock().load(&self.dir, language)?;
         let phrases = context_phrases(&(self.vocabulary)(), language);
         let options = Options {
@@ -117,20 +141,27 @@ impl Recognizer for Packs {
             session.set_context_phrases(&phrases, DEFAULT_CONTEXT_SCORE);
         }
         let revoked = loaded.revoked;
-        let mut lid = PacksLid {
-            detector: self.detector.as_ref(),
-        };
+        let mut lid = SharedLid { lock };
         stream(&mut PackSession { session, revoked }, &mut lid, phrases);
         Ok(())
     }
 
     fn speech(&mut self) -> Option<Box<dyn Speech>> {
-        if self.detector.is_none() {
-            self.detector = engine::lock()
-                .detector(&self.dir, &self.spoken_languages)
-                .ok();
-        }
+        self.ensure_detector().ok()?;
         let vad = self.detector.as_ref()?.vad()?;
         Some(Box::new(splitter::Silero::new(vad)))
+    }
+
+    fn language_lock(&mut self) -> Result<Option<Arc<dyn LanguageLock>>, &'static str> {
+        self.ensure_detector()?;
+        Ok(self.lock())
+    }
+
+    fn phrases(&mut self, language: &str) -> Vec<String> {
+        context_phrases(&(self.vocabulary)(), language)
+    }
+
+    fn revocation(&mut self) -> Arc<AtomicBool> {
+        engine::lock().revocation()
     }
 }

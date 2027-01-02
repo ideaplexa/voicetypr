@@ -109,6 +109,8 @@ pub(crate) struct Record {
     pub(super) hint_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     pub(super) project_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     pub(super) language: Option<LanguageResolution>,
+    /// The front-door audio routing plan fixed at key-down.
+    pub(crate) audio_plan: Option<crate::recognition::audio_routing::AudioRoutingPlan>,
     pub(super) destination: Destination,
     pub(super) task: Option<tokio::task::JoinHandle<()>>,
     pub(super) audio: Option<PathBuf>,

@@ -1,3 +1,4 @@
+pub(crate) mod audio_routing;
 mod model_selection;
 pub mod router;
 pub mod router_v2;

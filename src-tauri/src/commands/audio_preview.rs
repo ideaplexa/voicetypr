@@ -1,6 +1,8 @@
 use super::*;
 use crate::commands::audio_preview_display::{PillStreamEventPayload, PreviewDisplayPolicy};
 
+#[path = "audio_preview_cross.rs"]
+pub(super) mod cross;
 #[path = "audio_preview_onnx.rs"]
 mod onnx;
 #[cfg(test)]

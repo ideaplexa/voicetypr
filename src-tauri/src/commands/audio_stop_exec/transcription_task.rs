@@ -19,7 +19,7 @@ pub(super) struct TranscriptionTaskInput {
     pub transcription_job: TranscriptionJob,
     pub whisper_pcm: Option<voicetypr_speech::SealedCapture>,
     pub stop_requested: Instant,
-    pub router_v2_config: RecordingConfig,
+    pub recording_config: RecordingConfig,
     pub command_take: bool,
     pub selected_model_name: String,
 }
@@ -46,7 +46,7 @@ pub(super) async fn run_transcription_task(input: TranscriptionTaskInput) {
         transcription_job,
         whisper_pcm,
         stop_requested,
-        router_v2_config,
+        recording_config,
         command_take,
         selected_model_name: selected_model_name_for_task,
     } = input;
@@ -126,7 +126,7 @@ pub(super) async fn run_transcription_task(input: TranscriptionTaskInput) {
         whisper_pcm,
         task_generation,
         stop_requested,
-        &router_v2_config,
+        &recording_config,
         &mut dictation_telemetry,
     );
     let transcription_result = crate::audio::normalizer::TAKE_LOW_SPEECH

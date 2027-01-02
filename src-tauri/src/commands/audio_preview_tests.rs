@@ -11,7 +11,6 @@ pub(super) fn parakeet_config() -> RecordingConfig {
         current_model: String::new(),
         current_engine: "parakeet".to_string(),
         spoken_languages: vec!["en".to_string()],
-        auto_router_v2_reroute_enabled: false,
         speech_language: "en".to_string(),
         language: crate::menu::languages::LanguageResolution::Honoured {
             language: "en".to_string(),

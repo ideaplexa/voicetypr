@@ -66,6 +66,8 @@ fn spawn_local(
     if !whisper && config.current_engine != "parakeet" && !tinyasr {
         return;
     }
+    let cross = crate::recording::take::audio_plan(crate::recording::take::TakeId::new(generation))
+        .is_some_and(|plan| plan.has_tinyasr());
     // The macOS stream owns its own load and warm. Windows previews only
     // borrow a resident ONNX session and therefore still need prefetch.
     #[cfg(target_os = "macos")]
@@ -75,6 +77,15 @@ fn spawn_local(
         && state.recording_live_preview.load(AtomicOrdering::SeqCst)
         && super::preview::parakeet_stream_engine_for_app(app, &config.current_model).is_some()
     {
+        if cross {
+            spawn_tinyasr_prefetch(
+                app.clone(),
+                generation,
+                config.speech_language.clone(),
+                config.spoken_languages.clone(),
+                interrupt.clone(),
+            );
+        }
         return;
     }
     let app = app.clone();
@@ -102,6 +113,9 @@ fn spawn_local(
                 prefetch_tinyasr(&app, generation, requested, spoken).await;
                 drop(turn);
                 return;
+            }
+            if cross {
+                prefetch_tinyasr(&app, generation, requested.clone(), spoken.clone()).await;
             }
             #[cfg(any(
                 all(target_os = "macos", target_arch = "aarch64"),
@@ -154,6 +168,26 @@ async fn load_if_cold(
     if cold && active(state, generation) {
         load.await;
     }
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_tinyasr_prefetch(
+    app: AppHandle,
+    generation: u64,
+    requested: String,
+    spoken: Vec<String>,
+    interrupt: CaptureInterrupt,
+) {
+    tauri::async_runtime::spawn(async move {
+        use crate::transcription::engine_priority::ENGINE;
+        let Some(turn) = ENGINE.prefetch_turn(&interrupt).await else {
+            return;
+        };
+        if active(&app.state::<AppState>(), generation) {
+            prefetch_tinyasr(&app, generation, requested, spoken).await;
+        }
+        drop(turn);
+    });
 }
 
 async fn prefetch_tinyasr(

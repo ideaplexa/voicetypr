@@ -7,6 +7,7 @@ use tinyasr::{Event, Word};
 use super::packs::{Decoder, LanguageId, Recognizer, Stream};
 use super::*;
 use crate::audio::stream_tap::StreamTapSink;
+use crate::tinyasr::engine::LanguageLock;
 use crate::tinyasr::splitter::Speech;
 use crate::transcription::request::CancellationToken;
 use crate::transcription::stream::{Admit, StreamSessionGate};
@@ -141,6 +142,21 @@ struct ScriptedLid {
     sign_language: bool,
 }
 
+struct ScriptedLock {
+    language_at: usize,
+    sign_language: bool,
+}
+
+impl LanguageLock for ScriptedLock {
+    fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
+        Ok(scripted_language(
+            heard,
+            self.language_at,
+            self.sign_language,
+        ))
+    }
+}
+
 impl LanguageId for ScriptedLid {
     fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
         Ok(scripted_language(
@@ -193,6 +209,18 @@ impl Recognizer for Scripted {
     fn speech(&mut self) -> Option<Box<dyn Speech>> {
         self.speech
             .then(|| Box::new(AmplitudeSpeech) as Box<dyn Speech>)
+    }
+    fn language_lock(&mut self) -> Result<Option<Arc<dyn LanguageLock>>, &'static str> {
+        Ok(Some(Arc::new(ScriptedLock {
+            language_at: self.language_at,
+            sign_language: self.sign_language,
+        })))
+    }
+    fn phrases(&mut self, _language: &str) -> Vec<String> {
+        vec!["Voicetypr".into()]
+    }
+    fn revocation(&mut self) -> Arc<AtomicBool> {
+        self.revoked.clone()
     }
 }
 

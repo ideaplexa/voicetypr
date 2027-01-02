@@ -21,6 +21,18 @@ pub(crate) struct Detector {
 
 type Heard<'a> = (Option<(String, f32)>, Vec<(&'a str, f32)>);
 
+/// A shared, lock-free language lock for a held stretch. Both TinyASR and a
+/// cross-engine Parakeet session use the same detector.
+pub(crate) trait LanguageLock: Send {
+    fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str>;
+}
+
+impl LanguageLock for Detector {
+    fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
+        Ok(self.lock_after_speech(heard))
+    }
+}
+
 impl Detector {
     /// The only language there is to choose.
     pub fn only(&self) -> Option<&str> {
@@ -64,13 +76,6 @@ impl Detector {
         select_auto_language(&self.candidates, last, detected, &top, &writes_english)
     }
 
-    /// The language only when the top candidate holds at least a 95% relative
-    /// share of the declared candidates.
-    pub fn confident(&self, audio: &[f32]) -> Option<String> {
-        let (detected, _) = self.hear(audio);
-        locked_candidate(&self.candidates, detected)
-    }
-
     /// The language when the audio has at least 1 s of speech and a 95% lock.
     pub fn lock(&self, audio: &[f32]) -> Option<String> {
         if let Some(only) = self.only() {
@@ -79,7 +84,25 @@ impl Detector {
         if audio.is_empty() || self.speech(audio) < splitter::MIN_STRETCH_SPEECH {
             return None;
         }
-        self.confident(audio)
+        self.lock_after_speech(audio)
+    }
+
+    /// The 95% relative-share lock for audio whose 1 s speech floor was already
+    /// measured (by the splitter). An uncertain English top with a
+    /// `writes_english` pack heard uses that pack, matching
+    /// `select_auto_language`'s tie-break.
+    pub(super) fn lock_after_speech(&self, audio: &[f32]) -> Option<String> {
+        let (detected, top) = self.hear(audio);
+        if let Some(locked) = locked_candidate(&self.candidates, detected.clone()) {
+            return Some(locked);
+        }
+        let (code, _) = detected?;
+        if !code.eq_ignore_ascii_case("en") {
+            return None;
+        }
+        writes_english_fallback(&self.candidates, &top, &|language| {
+            self.writes_english_for(language)
+        })
     }
 
     /// The top declared candidate and its restricted relative share.

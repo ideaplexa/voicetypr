@@ -92,6 +92,19 @@ pub(crate) fn command_busy(state: &AppState) -> bool {
             && r.start_source == Some(super::start_source::StartSource::CommandHotkey)
     })
 }
+pub(crate) fn set_audio_plan(
+    generation: u64,
+    plan: crate::recognition::audio_routing::AudioRoutingPlan,
+) {
+    with_record(generation, |record| record.audio_plan = Some(plan));
+}
+
+pub(crate) fn audio_plan(
+    generation: u64,
+) -> Option<crate::recognition::audio_routing::AudioRoutingPlan> {
+    with_record(generation, |record| record.audio_plan.clone()).flatten()
+}
+
 pub(crate) fn desktop_dictation(generation: u64) -> bool {
     with_record(generation, |record| record.start_source)
         .flatten()

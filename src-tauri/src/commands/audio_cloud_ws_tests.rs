@@ -31,7 +31,6 @@ fn muse_recording_config() -> RecordingConfig {
         current_model: "muse-voice-transcribe-1.0".to_string(),
         current_engine: "muse".to_string(),
         spoken_languages: vec!["en".to_string()],
-        auto_router_v2_reroute_enabled: false,
         speech_language: "en".to_string(),
         language: crate::menu::languages::LanguageResolution::Honoured {
             language: "en".to_string(),
