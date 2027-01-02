@@ -1,5 +1,5 @@
 use super::{
-    catalog::{matching, writes_english, CATALOG},
+    catalog::{matching, writes_english, Asset, CATALOG},
     manager, splitter,
 };
 use crate::{transcription::request::CancellationToken, writing::WritingSettings};
@@ -104,6 +104,7 @@ pub(super) struct Loaded {
 /// Chooses the language of an `auto` take among the declared languages.
 pub(super) struct Detector {
     candidates: Vec<String>,
+    writes_english: Vec<bool>,
     last_language: Option<String>,
     /// `None` when there is only one candidate.
     lid: Option<Arc<lid::Model>>,
@@ -140,10 +141,19 @@ impl Detector {
         })
     }
 
+    fn writes_english_for(&self, language: &str) -> bool {
+        self.candidates
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(language))
+            .and_then(|index| self.writes_english.get(index).copied())
+            .unwrap_or(false)
+    }
+
     pub fn choose(&self, audio: &[f32]) -> String {
         let (detected, top) = self.hear(audio);
         let last = self.last_language.as_deref();
-        select_auto_language(&self.candidates, last, detected, &top)
+        let writes_english = |language: &str| self.writes_english_for(language);
+        select_auto_language(&self.candidates, last, detected, &top, &writes_english)
     }
 
     /// The language only when the top candidate holds at least a 95% relative
@@ -185,6 +195,9 @@ static ENGINE: LazyLock<Mutex<TinyAsrEngine>> = LazyLock::new(Default::default);
 pub fn lock() -> MutexGuard<'static, TinyAsrEngine> {
     ENGINE.lock().unwrap_or_else(|e| e.into_inner())
 }
+pub fn try_lock() -> Option<MutexGuard<'static, TinyAsrEngine>> {
+    ENGINE.try_lock().ok()
+}
 
 pub(crate) fn context_phrases(settings: &WritingSettings, language: &str) -> Vec<String> {
     crate::writing::effective_vocabulary_terms(settings, Some(language))
@@ -218,20 +231,39 @@ fn auto_candidates(installed: &[&str], spoken_languages: &[String]) -> Vec<Strin
     candidates
 }
 
-fn match_candidate<'a>(candidates: &'a [String], code: &str) -> Option<&'a str> {
+fn match_candidate_index(candidates: &[String], code: &str) -> Option<usize> {
     candidates
         .iter()
-        .map(String::as_str)
-        .find(|c| lid::code_allows(c, code))
+        .position(|candidate| lid::code_allows(candidate, code))
 }
 
-fn writes_english_fallback(candidates: &[String], top: &[(&str, f32)]) -> Option<String> {
+fn match_candidate<'a>(candidates: &'a [String], code: &str) -> Option<&'a str> {
+    match_candidate_index(candidates, code).map(|index| candidates[index].as_str())
+}
+
+fn candidate_writes_english(installed: &[&Asset], candidates: &[String]) -> Vec<bool> {
+    candidates
+        .iter()
+        .map(|language| {
+            writes_english(language, |pack| {
+                installed.iter().any(|available| available.id == pack.id)
+            })
+        })
+        .collect()
+}
+
+fn writes_english_fallback(
+    candidates: &[String],
+    top: &[(&str, f32)],
+    writes_english: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     top.iter().find_map(|(code, prob)| {
         if *prob < MIN_FALLBACK_TOP_PROB {
             return None;
         }
-        let candidate = match_candidate(candidates, code)?;
-        writes_english(candidate).then(|| candidate.to_owned())
+        let index = match_candidate_index(candidates, code)?;
+        let candidate = &candidates[index];
+        writes_english(candidate).then(|| candidate.clone())
     })
 }
 
@@ -248,6 +280,7 @@ fn select_auto_language(
     last_language: Option<&str>,
     detected: Option<(String, f32)>,
     top: &[(&str, f32)],
+    writes_english: &dyn Fn(&str) -> bool,
 ) -> String {
     if let Some((det, share)) = detected {
         let locked = (share >= splitter::LOCK_SHARE)
@@ -260,7 +293,7 @@ fn select_auto_language(
         // writes English (`bn`, `hi-mr-ur`) is heard, use that pack. It can
         // write some English; the English pack cannot write Bangla or Hindi.
         if det.eq_ignore_ascii_case("en") {
-            if let Some(fallback) = writes_english_fallback(candidates, top) {
+            if let Some(fallback) = writes_english_fallback(candidates, top, writes_english) {
                 return fallback;
             }
         }
@@ -348,7 +381,16 @@ impl TinyAsrEngine {
         dir: &Path,
         spoken_languages: &[String],
     ) -> Result<Detector, &'static str> {
-        if self.closed {
+        self.detector_cancellable(dir, spoken_languages, || false)
+    }
+
+    fn detector_cancellable(
+        &mut self,
+        dir: &Path,
+        spoken_languages: &[String],
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Detector, &'static str> {
+        if self.closed || cancelled() {
             return Err("Transcription cancelled");
         }
         let installed = manager::installed(dir);
@@ -360,9 +402,11 @@ impl TinyAsrEngine {
         if candidates.is_empty() {
             return Err(MISSING);
         }
+        let writes_english = candidate_writes_english(&installed, &candidates);
         if candidates.len() == 1 {
             return Ok(Detector {
                 candidates,
+                writes_english,
                 last_language: self.last_language.clone(),
                 lid: None,
                 vad: None,
@@ -371,9 +415,15 @@ impl TinyAsrEngine {
         let error = "Cannot load TinyASR language detection";
         if self.lid.is_none() || self.vad.is_none() {
             let bytes = std::fs::read(CATALOG.shared.silero_vad.path(dir)).map_err(|_| error)?;
+            if self.closed || cancelled() {
+                return Err("Transcription cancelled");
+            }
             if self.vad.is_none() {
                 let vad = Vad::from_onnx(&bytes).map_err(|_| error)?;
                 self.vad = Some(Arc::new(vad));
+            }
+            if self.closed || cancelled() {
+                return Err("Transcription cancelled");
             }
             if self.lid.is_none() {
                 let mut lid =
@@ -382,9 +432,13 @@ impl TinyAsrEngine {
                 lid.set_threads(threads());
                 self.lid = Some(Arc::new(lid));
             }
+            if self.closed || cancelled() {
+                return Err("Transcription cancelled");
+            }
         }
         Ok(Detector {
             candidates,
+            writes_english,
             last_language: self.last_language.clone(),
             lid: self.lid.clone(),
             vad: self.vad.clone(),
@@ -429,15 +483,22 @@ impl TinyAsrEngine {
         dir: &Path,
         requested: &str,
         spoken_languages: &[String],
+        cancelled: impl Fn() -> bool,
     ) -> Result<(), &'static str> {
-        if self.closed {
+        if self.closed || cancelled() {
             return Err("Transcription cancelled");
         }
         if !requested.is_empty() && requested != "auto" {
+            if cancelled() {
+                return Err("Transcription cancelled");
+            }
             self.load(dir, requested)?;
             return Ok(());
         }
-        let detector = self.detector(dir, spoken_languages)?;
+        let detector = self.detector_cancellable(dir, spoken_languages, &cancelled)?;
+        if cancelled() {
+            return Err("Transcription cancelled");
+        }
         if let Some(only) = detector.only() {
             let only = only.to_owned();
             self.load(dir, &only)?;
@@ -467,6 +528,9 @@ impl TinyAsrEngine {
                     .map(str::to_owned)
             });
         if let Some(language) = pick {
+            if cancelled() {
+                return Err("Transcription cancelled");
+            }
             self.load(dir, &language)?;
         }
         Ok(())
@@ -524,6 +588,9 @@ impl TinyAsrEngine {
         let mut switches = 0usize;
         let mut previous: Option<&str> = None;
         for (stretch, language) in stretches.iter().zip(&languages) {
+            if self.closed || cancel.is_cancelled() {
+                return Err("Transcription cancelled");
+            }
             if let Some(prev) = previous.filter(|prev| *prev != language) {
                 switches += 1;
                 log::info!(

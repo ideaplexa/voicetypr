@@ -42,6 +42,7 @@ const QUIETEST: f32 = 0.002;
 
 /// An `auto` take is checked every 0.25 s from 1.0 s of speech, and keeps its
 /// preview only if the language is known by the last check (10 s).
+const AUTO_MIN_SPEECH: usize = splitter::MIN_STRETCH_SPEECH;
 const AUTO_STEP: usize = splitter::CHECK_STEP;
 const AUTO_MAX: usize = 10 * RATE;
 
@@ -72,7 +73,8 @@ trait Decoder {
 
 /// Language detection for a held stretch, lent beside the decoder.
 trait LanguageId {
-    fn lock(&self, heard: &[f32]) -> Result<Option<String>, &'static str>;
+    /// The language when the splitter already measured at least 1 s of speech.
+    fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str>;
 }
 
 /// A session borrows its models, so it is lent to `stream` instead of returned.
@@ -138,8 +140,8 @@ struct PacksLid<'a> {
 }
 
 impl LanguageId for PacksLid<'_> {
-    fn lock(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
-        Ok(self.detector.and_then(|detector| detector.lock(heard)))
+    fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
+        Ok(self.detector.and_then(|detector| detector.confident(heard)))
     }
 }
 
@@ -490,6 +492,9 @@ struct TakeState {
     /// First loaded pack's revocation token; every pack in a take shares it.
     revoked: Option<Arc<AtomicBool>>,
     switches: usize,
+    /// A switch happened; the next session's first visible text needs a space
+    /// after the previous stretch to keep the preview readable.
+    separator_pending: bool,
 }
 
 impl TakeState {
@@ -517,6 +522,25 @@ impl TakeState {
         sorted.sort();
         self.phrases.push((language.to_owned(), sorted));
     }
+    /// Appends one space before the first text of a new session when the prior
+    /// stretch did not end with whitespace and the new text does not start with
+    /// it. Only ever appends, so committed text stays monotonic.
+    fn separate(&mut self, next_starts_with_whitespace: bool) {
+        if !self.separator_pending {
+            return;
+        }
+        if !self.committed.is_empty() {
+            let previous_ends_with_whitespace = self
+                .committed
+                .chars()
+                .last()
+                .is_some_and(char::is_whitespace);
+            if !previous_ends_with_whitespace && !next_starts_with_whitespace {
+                self.committed.push(' ');
+            }
+        }
+        self.separator_pending = false;
+    }
 }
 
 /// Audio held from a pause onward while the next stretch's language is decided.
@@ -525,6 +549,9 @@ struct Hold {
     start: usize,
     /// Audio from the pause onward.
     audio: Vec<f32>,
+    /// Leading samples already fed to the current decoder (the pause silence
+    /// before it was confirmed); skipped when feeding back into the same session.
+    already_fed: usize,
     /// Next voiced-sample count at which to check LID.
     next_check: usize,
 }
@@ -707,6 +734,7 @@ impl Worker {
                     replay: audio,
                 } => {
                     language = next;
+                    live.take.separator_pending = !live.take.committed.is_empty();
                     replay = Some(audio);
                 }
             }
@@ -730,7 +758,7 @@ impl Worker {
     /// Holds the audio back until its language is known.
     fn listen(&mut self, recognizer: &mut impl Recognizer) -> Result<(String, Vec<f32>), End> {
         let mut held = Vec::new();
-        let mut next_check = 0;
+        let mut next_check = AUTO_MIN_SPEECH;
         loop {
             while held.len() >= next_check {
                 let heard = &held[..next_check];
@@ -871,7 +899,7 @@ impl Worker {
         // End of audio: resolve any held stretch before finishing.
         if let Some(hold) = live.hold.take() {
             let locked = if live.splitter.current_speech() >= splitter::MIN_STRETCH_SPEECH {
-                lid.lock(&hold.audio).map_err(End::Failed)?
+                lid.lock_spoken(&hold.audio).map_err(End::Failed)?
             } else {
                 None
             };
@@ -891,13 +919,14 @@ impl Worker {
                     replay: hold.audio,
                 });
             }
+            let already_fed = hold.already_fed.min(hold.audio.len());
             self.push_audio(
                 decoder,
                 &mut transcript,
                 &mut committed_len,
                 &mut live.take,
                 &mut live.fed_tail,
-                &hold.audio,
+                &hold.audio[already_fed..],
             )?;
         }
         live.take
@@ -949,7 +978,7 @@ impl Worker {
                 let pause_audio = hold.audio.split_off(split_at);
                 let stretch_audio = hold.audio;
                 let locked = if stretch.speech >= splitter::MIN_STRETCH_SPEECH {
-                    lid.lock(&stretch_audio).map_err(End::Failed)?
+                    lid.lock_spoken(&stretch_audio).map_err(End::Failed)?
                 } else {
                     None
                 };
@@ -963,6 +992,7 @@ impl Worker {
                     live.hold = Some(Hold {
                         start: stretch.end,
                         audio: pause_audio,
+                        already_fed: 0,
                         next_check: splitter::MIN_STRETCH_SPEECH,
                     });
                     return Ok(Some(SessionOutcome::Switch {
@@ -971,25 +1001,21 @@ impl Worker {
                     }));
                 }
                 live.take.add_speech(language, stretch.speech);
+                let already_fed = hold.already_fed.min(stretch_audio.len());
                 self.push_audio(
                     decoder,
                     transcript,
                     committed_len,
                     &mut live.take,
                     &mut live.fed_tail,
-                    &stretch_audio,
+                    &stretch_audio[already_fed..],
                 )?;
-                self.push_audio(
-                    decoder,
-                    transcript,
-                    committed_len,
-                    &mut live.take,
-                    &mut live.fed_tail,
-                    &pause_audio,
-                )?;
+                // The pause is retained in the next hold, not fed now: it will
+                // be replayed once the next stretch's language is known.
                 live.hold = Some(Hold {
                     start: stretch.end,
                     audio: pause_audio,
+                    already_fed: 0,
                     next_check: splitter::MIN_STRETCH_SPEECH,
                 });
                 handled = true;
@@ -998,15 +1024,16 @@ impl Worker {
                 // with the pause audio from `stretch.end` to now.
                 live.take.add_speech(language, stretch.speech);
                 let already = pos.saturating_sub(n).saturating_sub(stretch.end);
-                let mut audio = Vec::with_capacity(already + n);
-                if already > 0 {
-                    let take = already.min(live.fed_tail.len());
+                let take = already.min(live.fed_tail.len());
+                let mut audio = Vec::with_capacity(take + n);
+                if take > 0 {
                     audio.extend_from_slice(&live.fed_tail[live.fed_tail.len() - take..]);
                 }
                 audio.extend_from_slice(chunk);
                 live.hold = Some(Hold {
                     start: stretch.end,
                     audio,
+                    already_fed: take,
                     next_check: splitter::MIN_STRETCH_SPEECH,
                 });
                 handled = true;
@@ -1022,7 +1049,7 @@ impl Worker {
         if check {
             let speech = live.splitter.current_speech();
             let locked = lid
-                .lock(&live.hold.as_ref().expect("checked").audio)
+                .lock_spoken(&live.hold.as_ref().expect("checked").audio)
                 .map_err(End::Failed)?;
             match locked {
                 Some(next) if next != language => {
@@ -1040,25 +1067,27 @@ impl Worker {
                 }
                 Some(_) => {
                     let hold = live.hold.take().expect("checked");
+                    let already_fed = hold.already_fed.min(hold.audio.len());
                     self.push_audio(
                         decoder,
                         transcript,
                         committed_len,
                         &mut live.take,
                         &mut live.fed_tail,
-                        &hold.audio,
+                        &hold.audio[already_fed..],
                     )?;
                 }
                 None if speech >= AUTO_MAX => {
                     // Still unsure after 10 s of speech: stay on the current language.
                     let hold = live.hold.take().expect("checked");
+                    let already_fed = hold.already_fed.min(hold.audio.len());
                     self.push_audio(
                         decoder,
                         transcript,
                         committed_len,
                         &mut live.take,
                         &mut live.fed_tail,
-                        &hold.audio,
+                        &hold.audio[already_fed..],
                     )?;
                 }
                 None => {
@@ -1104,11 +1133,21 @@ impl Worker {
             let changed = transcript.apply(decoder.push(chunk));
             let new_len = transcript.committed.len();
             if new_len > *committed_len {
-                take.committed
-                    .push_str(&transcript.committed[*committed_len..]);
+                let suffix = &transcript.committed[*committed_len..];
+                take.separate(suffix.chars().next().is_some_and(char::is_whitespace));
+                take.committed.push_str(suffix);
                 *committed_len = new_len;
             }
             if changed {
+                if !transcript.tentative.is_empty() {
+                    take.separate(
+                        transcript
+                            .tentative
+                            .chars()
+                            .next()
+                            .is_some_and(char::is_whitespace),
+                    );
+                }
                 self.shared
                     .settled
                     .store(!take.committed.is_empty(), Ordering::SeqCst);
@@ -1134,8 +1173,9 @@ impl Worker {
         transcript.apply(decoder.finish());
         let new_len = transcript.committed.len();
         if new_len > *committed_len {
-            take.committed
-                .push_str(&transcript.committed[*committed_len..]);
+            let suffix = &transcript.committed[*committed_len..];
+            take.separate(suffix.chars().next().is_some_and(char::is_whitespace));
+            take.committed.push_str(suffix);
             *committed_len = new_len;
         }
         if self.shared.stopped() {

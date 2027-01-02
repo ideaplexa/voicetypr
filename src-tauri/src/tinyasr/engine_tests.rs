@@ -5,6 +5,10 @@ fn cands(codes: &[&str]) -> Vec<String> {
     codes.iter().map(|code| (*code).to_owned()).collect()
 }
 
+fn test_writes_english(code: &str) -> bool {
+    matches!(code, "bn" | "hi")
+}
+
 #[test]
 fn dictionary_context_phrases_respect_language_and_enabled() {
     let word = |name: &str, enabled: bool, language: &str| CustomWord {
@@ -41,7 +45,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &en_bn,
             Some("bn"),
             Some(("en".into(), 0.95)),
-            &[("en", 0.95), ("bn", 0.05)]
+            &[("en", 0.95), ("bn", 0.05)],
+            &test_writes_english
         ),
         "en"
     );
@@ -52,7 +57,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &en_bn,
             None,
             Some(("en".into(), 0.88)),
-            &[("en", 0.88), ("bn", 0.12)]
+            &[("en", 0.88), ("bn", 0.12)],
+            &test_writes_english
         ),
         "bn"
     );
@@ -61,7 +67,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &en_bn,
             Some("en"),
             Some(("en".into(), 0.88)),
-            &[("en", 0.88), ("bn", 0.12)]
+            &[("en", 0.88), ("bn", 0.12)],
+            &test_writes_english
         ),
         "bn"
     );
@@ -71,7 +78,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &en_hi,
             None,
             Some(("en".into(), 0.88)),
-            &[("en", 0.88), ("hi", 0.12)]
+            &[("en", 0.88), ("hi", 0.12)],
+            &test_writes_english
         ),
         "hi"
     );
@@ -81,7 +89,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &en_bn,
             None,
             Some(("en".into(), 0.92)),
-            &[("en", 0.92), ("bn", 0.08)]
+            &[("en", 0.92), ("bn", 0.08)],
+            &test_writes_english
         ),
         "en"
     );
@@ -95,7 +104,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
                 &candidates,
                 None,
                 Some(("en".into(), 0.88)),
-                &[("en", 0.88), (other, 0.12)]
+                &[("en", 0.88), (other, 0.12)],
+                &test_writes_english
             ),
             "en",
             "{other}"
@@ -105,7 +115,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
                 &candidates,
                 Some(other),
                 Some(("en".into(), 0.88)),
-                &[("en", 0.88), (other, 0.12)]
+                &[("en", 0.88), (other, 0.12)],
+                &test_writes_english
             ),
             other,
             "{other}"
@@ -119,7 +130,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &cands(&["en", "ru", "uk"]),
             None,
             Some(("en".into(), 0.54)),
-            &[("en", 0.54), ("ru", 0.25)]
+            &[("en", 0.54), ("ru", 0.25)],
+            &test_writes_english
         ),
         "en"
     );
@@ -128,7 +140,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &cands(&["en", "es", "it", "pt"]),
             None,
             Some(("en".into(), 0.54)),
-            &[("en", 0.54), ("es", 0.22)]
+            &[("en", 0.54), ("es", 0.22)],
+            &test_writes_english
         ),
         "en"
     );
@@ -138,7 +151,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &en_bn,
             None,
             Some(("en".into(), 0.36)),
-            &[("en", 0.36), ("bn", 0.34)]
+            &[("en", 0.36), ("bn", 0.34)],
+            &test_writes_english
         ),
         "bn"
     );
@@ -147,7 +161,8 @@ fn relative_share_lock_and_writes_english_tie_break() {
             &cands(&["en", "ru", "uk", "bn"]),
             Some("bn"),
             Some(("en".into(), 0.36)),
-            &[("en", 0.36), ("other", 0.40)]
+            &[("en", 0.36), ("other", 0.40)],
+            &test_writes_english
         ),
         "bn"
     );

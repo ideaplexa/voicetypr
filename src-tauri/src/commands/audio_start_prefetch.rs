@@ -167,10 +167,11 @@ async fn prefetch_tinyasr(
     };
     let app = app.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        if !active(&app.state::<AppState>(), generation) {
+        let cancelled = || !active(&app.state::<AppState>(), generation);
+        if cancelled() {
             return;
         }
-        let _ = crate::tinyasr::engine::lock().warm(&dir, &requested, &spoken);
+        let _ = crate::tinyasr::engine::lock().warm(&dir, &requested, &spoken, cancelled);
     })
     .await;
 }

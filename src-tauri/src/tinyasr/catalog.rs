@@ -70,9 +70,9 @@ fn pack_priority(language: &str, pack: &Asset) -> (u8, usize) {
     (tier, pack.languages.len())
 }
 
-/// Whether the pack that serves `language` can also write English.
-pub fn writes_english(language: &str) -> bool {
-    matching(language, |_| true).is_some_and(Asset::writes_english)
+/// Whether the installed pack that serves `language` can also write English.
+pub fn writes_english(language: &str, installed: impl Fn(&Asset) -> bool) -> bool {
+    matching(language, installed).is_some_and(Asset::writes_english)
 }
 
 pub fn matching(language: &str, installed: impl Fn(&Asset) -> bool) -> Option<&'static Asset> {
@@ -137,6 +137,16 @@ mod tests {
         ] {
             assert!(pack(invalid).is_err());
         }
+    }
+    #[test]
+    fn writes_english_follows_the_installed_pack() {
+        assert!(writes_english("bn", |p| p.id == "bn"));
+        assert!(!writes_english("bn", |p| p.id == "gu-bn-pa-si-or-as"));
+        assert!(writes_english("hi", |p| p.id == "hi-mr-ur"));
+        assert!(writes_english("mr", |p| p.id == "hi-mr-ur"));
+        assert!(!writes_english("de", |_| true));
+        assert!(!writes_english("ar", |_| true));
+        assert!(!writes_english("hi", |_| false));
     }
     #[test]
     fn match_only_installed_packs() {

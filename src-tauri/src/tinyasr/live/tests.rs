@@ -137,7 +137,7 @@ struct ScriptedLid {
 }
 
 impl LanguageId for ScriptedLid {
-    fn lock(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
+    fn lock_spoken(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
         Ok(scripted_language(
             heard,
             self.language_at,
@@ -694,8 +694,22 @@ fn committing_by_language() -> (Arc<Mutex<String>>, Push, Finish) {
     let push_current = current.clone();
     let finish_current = current.clone();
     let mut emitted = 0usize;
+    let mut partial_emitted = false;
+    let mut session = String::new();
     let push = Box::new(move |heard: usize| {
         let language = push_current.lock().unwrap().clone();
+        if language != session {
+            session = language.clone();
+            emitted = 0;
+            partial_emitted = false;
+        }
+        if heard > 0 && !partial_emitted {
+            partial_emitted = true;
+            return vec![Event::Partial {
+                open: words(&format!("{language}-t")),
+                tail: Vec::new(),
+            }];
+        }
         let want = heard / (RATE / 2);
         if want > emitted {
             emitted = want;
@@ -790,6 +804,24 @@ async fn pause_switch_commits_are_monotonic_and_replay_from_pause() {
     assert!(partials
         .iter()
         .any(|(committed, _)| committed.contains("bn-")));
+    // The new stretch's tentative and committed preview both follow a space.
+    let combined: Vec<String> = partials
+        .iter()
+        .map(|(committed, tentative)| format!("{committed}{tentative}"))
+        .collect();
+    assert!(
+        combined.iter().any(|shown| shown.contains("en-end bn-t")),
+        "{combined:?}"
+    );
+    assert!(
+        partials
+            .iter()
+            .any(|(committed, _)| committed.contains("en-end bn-")),
+        "{partials:?}"
+    );
+    assert!(partials
+        .iter()
+        .all(|(committed, _)| !committed.contains("en-endbn")));
     for pair in partials.windows(2) {
         assert!(StreamSessionGate::assert_committed_monotonic(
             &pair[0].0, &pair[1].0
@@ -801,6 +833,7 @@ async fn pause_switch_commits_are_monotonic_and_replay_from_pause() {
 async fn short_stretches_keep_the_current_language() {
     let (current, push, finish) = committing_by_language();
     let opened = Arc::new(Mutex::new(Vec::new()));
+    let session_heard = Arc::new(Mutex::new(Vec::new()));
     let mut take = Take::start(
         "auto",
         Scripted {
@@ -808,6 +841,7 @@ async fn short_stretches_keep_the_current_language() {
             speech: true,
             current,
             opened: opened.clone(),
+            session_heard: session_heard.clone(),
             push,
             finish,
             ..Default::default()
@@ -827,6 +861,42 @@ async fn short_stretches_keep_the_current_language() {
     assert_eq!(result.language, "en");
     assert!(result.text.starts_with("en-"), "{}", result.text);
     assert!(!result.text.contains("bn-"), "{}", result.text);
+    // No pause audio is fed twice when every stretch stays in one language.
+    let heard = session_heard.lock().unwrap();
+    assert_eq!(heard.as_slice(), [LEAD + (1_200 + 600 + 500 + 600) * 16]);
+}
+
+#[tokio::test]
+async fn a_non_switching_pause_feeds_each_sample_once() {
+    let (current, push, finish) = committing_by_language();
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let session_heard = Arc::new(Mutex::new(Vec::new()));
+    let mut take = Take::start(
+        "auto",
+        Scripted {
+            sign_language: true,
+            speech: true,
+            current,
+            opened: opened.clone(),
+            session_heard: session_heard.clone(),
+            push,
+            finish,
+            ..Default::default()
+        },
+    );
+    take.speak_signed(1_200, true);
+    take.silence(600);
+    take.speak_signed(1_200, true);
+    take.caught_up();
+    take.stop();
+    let result = take
+        .result_for("auto", &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(*opened.lock().unwrap(), ["en"]);
+    assert!(result.text.starts_with("en-"), "{}", result.text);
+    let heard = session_heard.lock().unwrap();
+    assert_eq!(heard.as_slice(), [LEAD + (1_200 + 600 + 1_200) * 16]);
 }
 
 #[tokio::test]
