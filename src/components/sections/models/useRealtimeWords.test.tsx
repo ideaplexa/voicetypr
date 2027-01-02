@@ -95,6 +95,28 @@ describe("useRealtimeWords active source", () => {
     expect(result.current.streams).toBe(false);
   });
 
+  it("clears the previous model's streaming state while the new source loads", async () => {
+    const { result, rerender } = renderHook(({ model }) => useRealtimeWords("parakeet", model), {
+      initialProps: { model: "tdt" },
+    });
+    await waitFor(() => expect(result.current.streams).toBe(true));
+    let resolveNext!: (value: ActiveStreamCapabilities) => void;
+    mocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveNext = resolve;
+        }),
+    );
+    rerender({ model: "other" });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+    expect(result.current.streams).toBe(false);
+    expect(result.current.realtimeOn).toBe(false);
+    expect(result.current.isLoading).toBe(true);
+    await act(async () => resolveNext(capabilities(false)));
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.streams).toBe(false);
+  });
+
   it("ignores responses from the previous local engine/model", async () => {
     let resolveOld!: (value: ActiveStreamCapabilities) => void;
     mocks.invoke.mockImplementationOnce(

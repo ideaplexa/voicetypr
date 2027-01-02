@@ -91,6 +91,6 @@ describe("RealtimeWordsRow", () => {
     render(<RealtimeWordsRow engine="parakeet" modelName="parakeet-v3" />);
     expect(screen.getByRole("button", { name: "Realtime" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Batch" })).toBeDisabled();
-    expect(screen.getByRole("status", { hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
   });
 });

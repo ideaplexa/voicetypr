@@ -12,8 +12,6 @@ const log = createLogger("models");
 /** Whether the active model streams, and the Realtime/Batch choice (transcription_mode). */
 export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
   const { settings, updateSettings, refreshSettings } = useSettings();
-  const [capabilities, setCapabilities] = useState<ActiveStreamCapabilities | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
   const [isActivating, setIsActivating] = useState(false);
   const transcriptionMode = settings?.transcription_mode ?? "regular";
   const speechLanguage = settings?.speech_language;
@@ -21,32 +19,45 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
     engine === "gemini" ? settings?.gemini_live_streaming : settings?.openai_realtime_streaming;
   const savedModel = settings?.current_model;
   const savedEngine = settings?.current_model_engine;
+  // Capabilities belong to one source; a new source reads as loading, never as
+  // the previous model's Realtime/Batch state.
+  const sourceKey = [
+    engine,
+    modelName,
+    savedEngine ?? "",
+    savedModel ?? "",
+    speechLanguage ?? "",
+    String(liveOptIn ?? ""),
+  ].join("\0");
+  const [capabilityResult, setCapabilityResult] = useState<{
+    sourceKey: string;
+    capabilities: ActiveStreamCapabilities | null;
+  } | null>(null);
   const requestRevision = useRef(0);
 
   const refreshCapabilities = useCallback(() => {
     const revision = ++requestRevision.current;
+    const key = sourceKey;
     return invoke<ActiveStreamCapabilities>("get_active_stream_capabilities")
       .then((next) => {
         if (revision === requestRevision.current) {
-          setCapabilities(next);
-          setIsLoading(false);
+          setCapabilityResult({ sourceKey: key, capabilities: next });
         }
       })
       .catch((error) => {
         log.warn("Failed to load stream capabilities:", error);
         if (revision === requestRevision.current) {
-          setCapabilities(null);
-          setIsLoading(false);
+          setCapabilityResult({ sourceKey: key, capabilities: null });
         }
       });
-  }, []);
+  }, [sourceKey]);
 
   useEffect(() => {
     void refreshCapabilities();
     return () => {
       requestRevision.current++;
     };
-  }, [engine, modelName, savedEngine, savedModel, speechLanguage, liveOptIn, refreshCapabilities]);
+  }, [refreshCapabilities]);
 
   // Some settings show in React before Rust has saved them; this follows the save.
   useTauriEvent("settings-changed", refreshCapabilities);
@@ -54,8 +65,7 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
   // Both the tray and remote-selection commands emit this, even if the local
   // model/engine settings themselves did not change.
   useTauriEvent("sharing-status-changed", () => {
-    setCapabilities(null);
-    setIsLoading(true);
+    setCapabilityResult(null);
     return refreshCapabilities();
   });
 
@@ -86,6 +96,9 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
     }
   };
 
+  const capabilities =
+    capabilityResult?.sourceKey === sourceKey ? capabilityResult.capabilities : null;
+  const isLoading = capabilityResult?.sourceKey !== sourceKey;
   const streams = capabilities?.capabilities?.supports_streaming === true;
   return {
     streams,

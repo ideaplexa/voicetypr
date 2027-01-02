@@ -44,7 +44,7 @@ export function RealtimeWordsRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[13px] font-medium leading-[normal] text-foreground">When words appear</p>
         <span className="flex shrink-0 items-center gap-2">
-          {realtime.isActivating ? <Spinner className="size-3" aria-hidden /> : null}
+          {realtime.isActivating ? <Spinner className="size-3" /> : null}
           <Segmented
             label="Realtime or Batch"
             value={realtime.realtimeOn ? "realtime" : "batch"}
