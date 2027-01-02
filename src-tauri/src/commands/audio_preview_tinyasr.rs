@@ -69,8 +69,15 @@ pub(in crate::commands::audio) fn sink_factory(
             }
         });
         let format = (sample_rate, channels);
-        live::open(recording_generation, &requested, packs, format, emit)
-            .map(|sink| Box::new(sink) as Box<dyn StreamTapSink>)
+        live::open(
+            recording_generation,
+            &requested,
+            packs,
+            format,
+            emit,
+            language,
+        )
+        .map(|sink| Box::new(sink) as Box<dyn StreamTapSink>)
     }))
 }
 
