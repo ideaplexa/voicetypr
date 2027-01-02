@@ -1,7 +1,13 @@
-import { Button } from "@/components/ui/button";
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
+import { SourceFacts, SourceRow, SourceRowButton } from "@/components/sections/models/SourceRow";
+import { Button } from "@/components/settings/SettingsButton";
 import { Badge } from "@/components/ui/badge";
-import { ButtonGroup } from "@/components/ui/button-group";
-import { Card } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -10,29 +16,20 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { cn } from "@/lib/utils";
+import { localModelMaker } from "@/lib/localModelMaker";
 import { getModelDisplayName } from "@/lib/model-display";
+import { cn } from "@/lib/utils";
 import { RemoteModelControlSnapshot, SpeechModelEngine } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
-import {
-  AlertTriangle,
-  CheckCircle2,
-  KeyRound,
-  Lock,
-  Pencil,
-  Server,
-  Trash2,
-  Wifi,
-  WifiOff,
-} from "lucide-react";
+import { CircleCheck, Ellipsis, Monitor } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { createLogger } from "@/lib/logger";
 
 const log = createLogger("remote-server-card");
 
-import type { ConnectionStatus, SavedConnection } from "@/types";
+import type { SavedConnection } from "@/types";
 export type { SavedConnection } from "@/types";
 
 export interface StatusResponse {
@@ -55,7 +52,31 @@ interface RemoteServerCardProps {
   isRefreshing?: boolean;
   /** Refresh saved remote server state after a successful model update */
   onServerUpdated?: () => void | Promise<void>;
-  compact?: boolean;
+  /** Another saved computer has the same name, so the address tells them apart. */
+  showAddress?: boolean;
+}
+
+/** Computers only share Whisper and Parakeet-engine models, and send just the id. */
+function remoteModelEngine(model: string): SpeechModelEngine {
+  return /^(parakeet|nemotron|cohere-transcribe)-/.test(model) ? "parakeet" : "whisper";
+}
+
+export function ComputerTile() {
+  return (
+    <span className="flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-border bg-muted/60 text-muted-foreground">
+      <Monitor aria-hidden="true" className="size-4" />
+    </span>
+  );
+}
+
+/** The remote computer's model, with its maker's 16 px mark. */
+export function RemoteModelFact({ model }: { model: string }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <ProviderBrandIcon providerId={localModelMaker(model, remoteModelEngine(model))} size={4} />
+      <span className="truncate">{getModelDisplayName(model) ?? model}</span>
+    </span>
+  );
 }
 
 function modelOptionKey(name: string, engine: SpeechModelEngine) {
@@ -98,49 +119,20 @@ function remoteControlUnavailableMessage(error: unknown, fallback: string) {
   return raw;
 }
 
-function lockMessageForStatus(status: ConnectionStatus | undefined, fallback?: string) {
-  if (fallback?.trim()) {
-    return fallback;
-  }
-
-  switch (status) {
-    case "AuthFailed":
-      return "Password incorrect. Tap edit to update the saved password.";
-    case "Offline":
-      return "Remote model control is unavailable while the host is offline.";
-    default:
-      return "Remote model control is unavailable for this connection.";
-  }
-}
-
+/** Mounted only for the computer in use while it is online. */
 function RemoteTranscriptionModelControl({
   server,
   serverName,
   onUpdated,
-  onEdit,
 }: {
   server: SavedConnection;
   serverName: string;
   onUpdated?: () => void | Promise<void>;
-  onEdit: (server: SavedConnection) => void;
 }) {
   const [control, setControl] = useState<RemoteModelControlSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
-
-  // Clear remote control state when the selected server becomes unavailable.
-  const [previousServer, setPreviousServer] = useState({
-    id: server.id,
-    status: server.status,
-  });
-  if (previousServer.id !== server.id || previousServer.status !== server.status) {
-    setPreviousServer({ id: server.id, status: server.status });
-    if (server.status !== "Online") {
-      setControl(null);
-      setFetchError(null);
-    }
-  }
 
   const loadControl = useCallback(async () => {
     setLoading(true);
@@ -166,13 +158,11 @@ function RemoteTranscriptionModelControl({
   }, [server.id]);
 
   useEffect(() => {
-    if (server.status !== "Online") return;
-
     const timeoutId = window.setTimeout(() => {
       void loadControl();
     }, 0);
     return () => window.clearTimeout(timeoutId);
-  }, [server.id, server.status, loadControl]);
+  }, [loadControl]);
 
   const selectedValue = useMemo(() => {
     return modelOptionKey(control?.current.id ?? "", control?.current.engine ?? "whisper");
@@ -206,56 +196,25 @@ function RemoteTranscriptionModelControl({
     }
   };
 
-  if (server.status === "AuthFailed") {
-    return (
-      <RemoteModelControlShell>
-        <LockedMessage
-          icon={KeyRound}
-          title={`Transcription model on ${serverName}`}
-          message={lockMessageForStatus("AuthFailed")}
-          actionLabel="Edit password"
-          onAction={() => onEdit(server)}
-        />
-      </RemoteModelControlShell>
-    );
-  }
-
-  if (server.status === "Offline") {
-    return (
-      <RemoteModelControlShell>
-        <LockedMessage
-          icon={WifiOff}
-          title={`Transcription model on ${serverName}`}
-          message={lockMessageForStatus("Offline")}
-        />
-      </RemoteModelControlShell>
-    );
-  }
-
-  if (server.status !== "Online") {
-    return null;
-  }
+  const title = `Model on ${serverName}`;
 
   if (loading && !control) {
     return (
-      <RemoteModelControlShell>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <ModelBand>
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <Spinner className="size-3" />
-          Loading host transcription model...
-        </div>
-      </RemoteModelControlShell>
+          Loading the model on {serverName}…
+        </p>
+      </ModelBand>
     );
   }
 
   if (fetchError) {
     return (
-      <RemoteModelControlShell>
-        <LockedMessage
-          icon={Lock}
-          title={`Transcription model on ${serverName}`}
-          message={fetchError}
-        />
-      </RemoteModelControlShell>
+      <ModelBand>
+        <p className="text-xs font-medium text-foreground">{title}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">{fetchError}</p>
+      </ModelBand>
     );
   }
 
@@ -272,95 +231,67 @@ function RemoteTranscriptionModelControl({
 
   const selectableModels = hasCurrentOption ? models : [control.current, ...models];
   return (
-    <RemoteModelControlShell>
+    <ModelBand>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-foreground">Transcription model on {serverName}</p>
-          <p className="text-[11px] text-muted-foreground">
-            Changes the host's shared transcription model, not this device's local model.
-          </p>
+          <p className="text-xs font-medium text-foreground">{title}</p>
+          <p className="text-xs text-muted-foreground">Changes the model {serverName} shares.</p>
         </div>
-        {selectableModels.length > 0 ? (
-          <Select
-            items={selectableModels.map((model) => ({
-              value: modelOptionKey(model.id, model.engine),
-              label: model.display_name || getModelDisplayName(model.id) || model.id,
-            }))}
-            value={selectedValue}
-            onValueChange={(value) => {
-              if (value != null) void handleModelChange(value);
-            }}
-            disabled={updating}
-          >
-            <SelectTrigger
-              className="h-8 w-full sm:w-[220px]"
-              aria-label={`Transcription model on ${serverName}`}
-            >
-              <SelectValue placeholder={currentLabel} />
-            </SelectTrigger>
-            <SelectContent>
-              {selectableModels.map((model) => {
-                const value = modelOptionKey(model.id, model.engine);
-                return (
-                  <SelectItem key={value} value={value}>
-                    {model.display_name || getModelDisplayName(model.id) || model.id}
-                  </SelectItem>
-                );
-              })}
-            </SelectContent>
-          </Select>
-        ) : (
-          <p className="text-xs text-muted-foreground">{currentLabel}</p>
-        )}
+        <Select
+          items={selectableModels.map((model) => ({
+            value: modelOptionKey(model.id, model.engine),
+            label: model.display_name || getModelDisplayName(model.id) || model.id,
+          }))}
+          value={selectedValue}
+          onValueChange={(value) => {
+            if (value != null) void handleModelChange(value);
+          }}
+          disabled={updating}
+        >
+          <SelectTrigger className="h-8 w-full sm:w-[200px]" aria-label={title}>
+            <SelectValue placeholder={currentLabel} />
+          </SelectTrigger>
+          <SelectContent>
+            {selectableModels.map((model) => {
+              const value = modelOptionKey(model.id, model.engine);
+              return (
+                <SelectItem key={value} value={value}>
+                  {model.display_name || getModelDisplayName(model.id) || model.id}
+                </SelectItem>
+              );
+            })}
+          </SelectContent>
+        </Select>
       </div>
       {updating && (
-        <div className="mt-2 flex items-center gap-2 text-[11px] text-muted-foreground">
+        <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
           <Spinner className="size-3" />
-          Updating transcription model on host...
-        </div>
+          Updating the model on {serverName}…
+        </p>
       )}
-    </RemoteModelControlShell>
+    </ModelBand>
   );
 }
 
-function RemoteModelControlShell({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="mt-3 border-t border-border/60 pt-3">{children}</div>
-  );
+/** The borderless band inside the active row, aligned with the computer's name. */
+function ModelBand({ children }: { children: React.ReactNode }) {
+  return <div className="mr-4 ml-[60px] border-t border-border/70 py-3">{children}</div>;
 }
 
-function LockedMessage({
-  icon: Icon,
-  title,
-  message,
-  actionLabel,
-  onAction,
-}: {
-  icon: typeof Lock;
-  title: string;
-  message: string;
-  actionLabel?: string;
-  onAction?: () => void;
-}) {
+function StatusFact({ dot, warn = false, children }: { dot?: "on" | "off" | "warn"; warn?: boolean; children: React.ReactNode }) {
   return (
-    <div className="flex items-start gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-      <Icon className="mt-0.5 size-3.5 shrink-0" />
-      <div className="min-w-0 flex-1">
-        <p className="font-medium text-foreground">{title}</p>
-        <p className="mt-0.5">{message}</p>
-        {actionLabel && onAction && (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="mt-2 h-7 px-2 text-xs"
-            onClick={onAction}
-          >
-            {actionLabel}
-          </Button>
-        )}
-      </div>
-    </div>
+    <span className={cn("inline-flex shrink-0 items-center gap-1.5", warn && "text-warn")}>
+      {dot ? (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 rounded-full",
+            dot === "on" ? "bg-sage" : dot === "warn" ? "bg-warn" : "border border-muted-foreground",
+          )}
+        />
+      ) : null}
+      {children}
+    </span>
   );
 }
 
@@ -373,35 +304,17 @@ export function RemoteServerCard({
   onEdit,
   isRefreshing = false,
   onServerUpdated,
-  compact = false,
+  showAddress = false,
 }: RemoteServerCardProps) {
   const [removing, setRemoving] = useState(false);
 
-  // Map backend ConnectionStatus to display status
-  // Status is now from cached data on server prop
-  const getDisplayStatus = ():
-    | "unknown"
-    | "online"
-    | "identity_changed"
-    | "auth_failed"
-    | "offline"
-    | "self_connection" => {
-    switch (server.status) {
-      case "Online":
-        return "online";
-      case "Offline":
-        return "offline";
-      case "IdentityChanged":
-        return "identity_changed";
-      case "AuthFailed":
-        return "auth_failed";
-      case "SelfConnection":
-        return "self_connection";
-      default:
-        return "unknown";
-    }
-  };
-  const status = getDisplayStatus();
+  const address = `${server.host}:${server.port}`;
+  const displayName = server.name || address;
+  const addressShown = showAddress && Boolean(server.name);
+  const label = addressShown ? `${displayName} (${address})` : displayName;
+  const status = server.status;
+  const isSelf = status === "SelfConnection";
+  const unverified = status === "Offline" && server.tls === null && !server.plaintext_allowed;
 
   const handleRemove = async () => {
     setRemoving(true);
@@ -419,200 +332,129 @@ export function RemoteServerCard({
 
   const handleEdit = () => onEdit(server);
 
-  const displayName = server.name || `${server.host}:${server.port}`;
-  const modelDisplayName = getModelDisplayName(server.model) ?? server.model;
+  // Status is informational: every computer but this one stays selectable. A fix
+  // takes Use's place in the row, and Use moves into the menu.
+  const fix =
+    status === "AuthFailed"
+      ? { text: "Edit password", label: `Edit password for ${label}` }
+      : status === "IdentityChanged" || unverified
+        ? { text: "Verify", label: `Verify ${label}` }
+        : null;
+  const useInMenu = !isActive && (status === "AuthFailed" || status === "IdentityChanged");
 
-  // All servers are selectable - status is informational only
-  // (Per user request: don't block selection based on status)
-  const isSelectable = status !== "self_connection";
-  const showRemoteModelControl = status !== "self_connection";
+  const statusFact = (() => {
+    switch (status) {
+      case "Online":
+        return <StatusFact dot="on">Online</StatusFact>;
+      case "Offline":
+        return (
+          <StatusFact dot={isActive ? "warn" : "off"} warn={isActive}>
+            Offline
+          </StatusFact>
+        );
+      case "AuthFailed":
+        return (
+          <StatusFact dot="warn" warn>
+            Password incorrect
+          </StatusFact>
+        );
+      case "IdentityChanged":
+        return (
+          <StatusFact dot="warn" warn>
+            Identity changed
+          </StatusFact>
+        );
+      case "SelfConnection":
+        return (
+          <StatusFact dot="warn" warn>
+            This is the computer you're using
+          </StatusFact>
+        );
+      default:
+        return (
+          <StatusFact warn={isActive}>{isRefreshing ? "Checking…" : "Status unknown"}</StatusFact>
+        );
+    }
+  })();
+  const showModel = (status === "Online" || status === undefined || status === "Unknown") && server.model;
 
   return (
-    <Card
-      className={cn(
-        compact
-          ? "rounded-none border-0 border-t border-border bg-transparent p-4 transition-colors"
-          : "rounded-xl border border-border bg-card p-4 transition-colors",
-        status === "self_connection"
-          ? "border-warn/30 bg-warn-bg"
-          : isActive
-            ? "border-sage/50 bg-sage-bg/40"
-            : "",
-      )}
-    >
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <div
-            className={cn(
-              "flex size-9 shrink-0 items-center justify-center rounded-lg border",
-              isActive
-                ? "border-sage/30 bg-sage-bg text-sage"
-                : status === "online"
-                  ? "border-sage/20 bg-sage-bg text-sage"
-                  : status === "auth_failed" || status === "self_connection"
-                    ? "border-warn/20 bg-warn-bg text-warn"
-                    : "border-border bg-muted/60 text-muted-foreground",
+    <div className={cn(isActive && "bg-sage-bg/45")}>
+      <SourceRow
+        tile={<ComputerTile />}
+        name={
+          <span className="flex items-center gap-2">
+            <span className="truncate">{displayName}</span>
+            {server.plaintext_allowed && !server.tls && (
+              <Badge variant="outline" className="border-warn/30 bg-warn-bg text-warn">
+                Unencrypted
+              </Badge>
             )}
-          >
-            <Server className="size-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h3
-                className={cn(
-                  "truncate text-sm font-semibold tracking-tight",
-                  isActive && "text-sage",
-                )}
-              >
-                {displayName}
-              </h3>
-              {server.plaintext_allowed && !server.tls && <Badge variant="outline" className="text-warn">Unencrypted</Badge>}
-              {isActive && (
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "gap-1",
-                    status === "online"
-                      ? "border-sage/40 bg-sage-bg text-sage"
-                      : "border-warn/40 bg-warn-bg text-warn dark:text-warn",
-                  )}
-                >
-                  {status === "online" ? (
-                    <>
-                      <CheckCircle2 className="size-3" />
-                      Routing to {displayName}
-                    </>
-                  ) : (
-                    <>
-                      <AlertTriangle className="size-3" />
-                      Routing risk:{" "}
-                      {status === "identity_changed" ? "Identity changed" : status === "auth_failed"
-                        ? "Auth failed"
-                        : status === "offline"
-                          ? "Offline"
-                          : "Status unknown"}
-                    </>
-                  )}
-                </Badge>
-              )}
-            </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              {status === "unknown" ? (
-                modelDisplayName ? (
-                  <>
-                    <Wifi className="size-3 text-muted-foreground" />
-                    <span>{modelDisplayName}</span>
-                    {isRefreshing && <Spinner className="size-3" />}
-                  </>
-                ) : (
-                  <span className="inline-flex items-center gap-1">
-                    {isRefreshing ? (
-                      <>
-                        <Spinner className="size-3" />
-                        Checking...
-                      </>
-                    ) : (
-                      "Status unknown"
-                    )}
-                  </span>
-                )
-              ) : status === "online" ? (
-                <>
-                  <Wifi className="size-3 text-sage" />
-                  <span className="text-sage dark:text-sage">Online</span>
-                  {modelDisplayName && <span>• {modelDisplayName}</span>}
-                  {isRefreshing && <Spinner className="size-3" />}
-                </>
-              ) : status === "identity_changed" ? (
-                <span className="text-warn">Identity changed. Edit to verify the new fingerprint.</span>
-              ) : status === "auth_failed" ? (
-                <>
-                  <KeyRound className="size-3 text-warn" />
-                  <span className="text-warn dark:text-warn">Password incorrect</span>
-                  <button
-                    type="button"
-                    className="text-warn underline underline-offset-2 hover:text-warn dark:text-warn dark:hover:text-warn"
-                    onClick={handleEdit}
-                  >
-                    Edit password
-                  </button>
-                  {isRefreshing && <Spinner className="size-3" />}
-                </>
-              ) : status === "self_connection" ? (
-                <>
-                  <AlertTriangle className="size-3 text-warn" />
-                  <span className="text-warn dark:text-warn">This Machine</span>
-                  <span>• This is the same device</span>
-                </>
-              ) : (
-                <>
-                  <WifiOff className="size-3 text-destructive" />
-                  <span className="text-destructive">Offline</span>
-                  {server.tls === null && !server.plaintext_allowed && (
-                    <button type="button" className="underline" onClick={handleEdit}>
-                      Verify server identity
-                    </button>
-                  )}
-                  {isRefreshing && <Spinner className="size-3" />}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {isSelectable && (
-            <Button
-              size="sm"
-              variant="outline"
-              className={cn("rounded-full", isActive && "border-sage bg-sage-bg text-sage")}
-              aria-label={`${isActive ? "In use" : "Use"}: ${displayName}`}
-              aria-pressed={isActive}
-              onClick={() => { if (!isActive) onSelect(server.id); }}
+          </span>
+        }
+        facts={
+          <SourceFacts>
+            {statusFact}
+            {showModel ? <RemoteModelFact model={showModel} /> : null}
+            {addressShown ? <span className="shrink-0">{address}</span> : null}
+            {isRefreshing ? <Spinner className="size-3" /> : null}
+          </SourceFacts>
+        }
+        action={
+          <>
+            {fix ? (
+              <SourceRowButton aria-label={fix.label} onClick={handleEdit}>
+                {fix.text}
+              </SourceRowButton>
+            ) : null}
+            {isActive ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-sage">
+                <CircleCheck aria-hidden="true" className="size-4 fill-sage text-sage-foreground" />
+                In use
+              </span>
+            ) : !isSelf && !useInMenu ? (
+              <SourceRowButton aria-label={`Use: ${label}`} onClick={() => onSelect(server.id)}>
+                Use
+              </SourceRowButton>
+            ) : null}
+          </>
+        }
+        menu={
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="size-7"
+                  aria-label={`${label} options`}
+                  disabled={removing}
+                />
+              }
             >
-              {isActive ? "In use" : "Use"}
-            </Button>
-          )}
-          {isActive && onDeselect && (
-            <Button size="sm" variant="outline" onClick={onDeselect}>
-              Stop routing
-            </Button>
-          )}
-
-          <ButtonGroup>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="size-8 p-0 text-muted-foreground hover:text-foreground"
-              onClick={handleEdit}
-              title="Edit server"
-              aria-label={`Edit ${displayName}`}
-            >
-              <Pencil className="size-4" />
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="size-8 p-0 text-muted-foreground hover:text-destructive"
-              onClick={handleRemove}
-              disabled={removing}
-              title="Remove server"
-              aria-label={`Remove ${displayName}`}
-            >
-              {removing ? <Spinner className="size-4" /> : <Trash2 className="size-4" />}
-            </Button>
-          </ButtonGroup>
-        </div>
-      </div>
-
-      {showRemoteModelControl && (
+              {removing ? <Spinner className="size-4" /> : <Ellipsis className="size-4" />}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {useInMenu ? (
+                <DropdownMenuItem onClick={() => onSelect(server.id)}>Use</DropdownMenuItem>
+              ) : null}
+              {isActive && onDeselect ? (
+                <DropdownMenuItem onClick={onDeselect}>Stop using</DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem onClick={handleEdit}>Edit</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void handleRemove()}>Remove</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        }
+      />
+      {isActive && status === "Online" ? (
         <RemoteTranscriptionModelControl
+          key={server.id}
           server={server}
           serverName={displayName}
           onUpdated={onServerUpdated}
-          onEdit={onEdit}
         />
-      )}
-    </Card>
+      ) : null}
+    </div>
   );
 }

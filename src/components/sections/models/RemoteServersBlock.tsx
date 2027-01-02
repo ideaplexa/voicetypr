@@ -1,22 +1,47 @@
 import { AddServerModal } from "../AddServerModal";
-import { RemoteServerCard } from "@/components/RemoteServerCard";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/settings/SettingsButton";
-import { Card } from "@/components/ui/card";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
-import { SettingsCard } from "@/components/settings/settings-ui";
+import { ComputerTile, RemoteModelFact, RemoteServerCard } from "@/components/RemoteServerCard";
 import { Spinner } from "@/components/ui/spinner";
-import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
-import { emit } from "@tauri-apps/api/event";
 import { machineName } from "@/lib/engine-switch";
-import { Plus, Server } from "lucide-react";
+import { emit } from "@tauri-apps/api/event";
+import { useId, useState, type ReactNode } from "react";
+import { SourceFacts, SourceRow, SourceRowButton } from "./SourceRow";
 import type { RemoteServersManager } from "./useRemoteServers";
+
+function Section({ title, action, children }: { title: string; action: ReactNode; children?: ReactNode }) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id}>
+      <div className="flex items-center justify-between gap-3 pb-1.5">
+        <h3
+          id={id}
+          className="text-[10.5px] font-semibold uppercase leading-[13px] tracking-[0.6px] text-muted-foreground"
+        >
+          {title}
+        </h3>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function HeaderLink({ disabled, onClick, children }: { disabled: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="inline-flex items-center gap-1.5 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+    >
+      {children}
+    </button>
+  );
+}
+
+const LIST = "divide-y divide-border overflow-hidden rounded-[14px] border border-border bg-card";
+
+const nameKey = (name: string | null, host: string, port: number) =>
+  (name || `${host}:${port}`).toLowerCase();
 
 interface RemoteServersBlockProps {
   remotes: RemoteServersManager;
@@ -47,6 +72,22 @@ export function RemoteServersBlock({ remotes, visible, blocked }: RemoteServersB
     handleAddDiscoveredServer,
     refreshRemoteServers,
   } = remotes;
+  // A finished search turns "Find computers" into "Search again".
+  const searching = Boolean(isDiscoveringServers);
+  const [wasSearching, setWasSearching] = useState(searching);
+  const [hasSearched, setHasSearched] = useState(false);
+  if (wasSearching !== searching) {
+    setWasSearching(searching);
+    if (!searching) setHasSearched(true);
+  }
+
+  const found = discoveredServers.filter(
+    (server) => !remoteServers.some((saved) => saved.host === server.host && saved.port === server.port),
+  );
+  // Addresses are shown only where two computers would otherwise look the same.
+  const names = [...remoteServers, ...found].map((server) => nameKey(server.name, server.host, server.port));
+  const collides = (key: string) => names.indexOf(key) !== names.lastIndexOf(key);
+
   return (
     <>
       {visible && blocked ? (
@@ -55,93 +96,32 @@ export function RemoteServersBlock({ remotes, visible, blocked }: RemoteServersB
         </p>
       ) : null}
       {visible && (
-        <SettingsCard
-          icon={Server}
-          title={`Another computer (${remoteServers.length})`}
-          description="Use another Voicetypr device on your network without copying audio to the cloud."
-          action={
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void discoverRemoteServers(true)}
-                disabled={isDiscoveringServers || Boolean(blocked)}
-              >
-                {isDiscoveringServers ? <Spinner className="size-4" /> : null}
-                Find computers
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
+        <>
+          <p className="text-xs text-muted-foreground">
+            Your audio goes to Voicetypr on that computer, over your network. It is not sent to the cloud.
+          </p>
+          <Section
+            title="Your computers"
+            action={
+              <HeaderLink
                 disabled={Boolean(blocked)}
                 onClick={() => {
                   setSelectedDiscoveredServer(null);
                   setAddServerModalOpen(true);
                 }}
               >
-                <Plus className="size-4" />
                 Add manually
-              </Button>
-            </div>
-          }
-        >
-          <div className={blocked ? "mt-4 opacity-60" : "mt-4"} inert={Boolean(blocked)}>
-            {discoveredServers.length > 0 && (
-              <div className="divide-y divide-border">
-                {discoveredServers.map((server) => {
-                  const alreadySaved = remoteServers.some(
-                    (saved) => saved.host === server.host && saved.port === server.port,
-                  );
-
-                  if (alreadySaved) return null;
-
-                  return (
-                    <Card
-                      key={`${server.machine_id}:${server.host}:${server.port}`}
-                      className="rounded-xl border border-border bg-card p-4 transition-colors hover:border-sage/40 hover:bg-muted/30"
-                    >
-                      <div className="flex items-center justify-between gap-4">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <Server className="size-4 shrink-0 text-sage" />
-                            <h3 className="truncate text-sm font-semibold tracking-tight">
-                              {server.name}
-                            </h3>
-                            <Badge variant={server.auth_required ? "outline" : "secondary"}>
-                              {server.auth_required ? "Password required" : "Found on LAN"}
-                            </Badge>
-                          </div>
-                          <p className="mt-2.5 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
-                            <span>
-                              {server.host}:{server.port}
-                            </span>
-                            <span>·</span>
-                            <span className="truncate">
-                              {getModelDisplayName(server.model) ?? humanizeModelId(server.model)}
-                            </span>
-                          </p>
-                        </div>
-                        <Button
-                          size="sm"
-                          className="shrink-0"
-                          onClick={() => void handleAddDiscoveredServer(server)}
-                        >
-                          {server.auth_required ? "Add with password" : "Add"}
-                        </Button>
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
-            )}
-            {remoteServers.length > 0 ? (
-              <div className="divide-y divide-border">
-                {remoteServers.map((server) => (
+              </HeaderLink>
+            }
+          >
+            <div className={blocked ? `${LIST} opacity-60` : LIST} inert={Boolean(blocked)}>
+              {remoteServers.length > 0 ? (
+                remoteServers.map((server) => (
                   <RemoteServerCard
                     key={server.id}
-                    compact
                     server={server}
                     isActive={!blocked && activeRemoteServer === server.id}
+                    showAddress={collides(nameKey(server.name, server.host, server.port))}
                     onSelect={handleSelectRemoteServer}
                     onDeselect={handleDeselectRemoteServer}
                     onRemove={handleRemoveRemoteServer}
@@ -149,23 +129,64 @@ export function RemoteServersBlock({ remotes, visible, blocked }: RemoteServersB
                     isRefreshing={isRefreshingServers}
                     onServerUpdated={refreshRemoteServers}
                   />
-                ))}
-              </div>
-            ) : (
-              <Empty className="border border-border/60 bg-card/70 py-8">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <Server className="size-5" />
-                  </EmptyMedia>
-                  <EmptyTitle>No other computers yet</EmptyTitle>
-                  <EmptyDescription>
+                ))
+              ) : (
+                <div className="px-4 py-4 text-xs text-muted-foreground">
+                  <p className="font-medium text-foreground">No other computers yet</p>
+                  <p className="mt-0.5">
                     Connect another Voicetypr device to use its local model from this {machineName()}.
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            )}
-          </div>
-        </SettingsCard>
+                  </p>
+                </div>
+              )}
+            </div>
+          </Section>
+          <Section
+            title="Found on your network"
+            action={
+              <HeaderLink
+                disabled={searching || Boolean(blocked)}
+                onClick={() => void discoverRemoteServers(true)}
+              >
+                {searching ? <Spinner className="size-3" /> : null}
+                {hasSearched || discoveredServers.length > 0 ? "Search again" : "Find computers"}
+              </HeaderLink>
+            }
+          >
+            {found.length > 0 ? (
+              <div className={blocked ? `${LIST} opacity-60` : LIST} inert={Boolean(blocked)}>
+                {found.map((server) => {
+                  const address = `${server.host}:${server.port}`;
+                  const name = server.name || address;
+                  const addressShown = Boolean(server.name) && collides(nameKey(server.name, server.host, server.port));
+                  return (
+                    <SourceRow
+                      key={`${server.machine_id}:${address}`}
+                      tile={<ComputerTile />}
+                      name={name}
+                      facts={
+                        <SourceFacts>
+                          {server.model ? <RemoteModelFact model={server.model} /> : null}
+                          {server.auth_required ? <span className="shrink-0">Needs a password</span> : null}
+                          {addressShown ? <span className="shrink-0">{address}</span> : null}
+                        </SourceFacts>
+                      }
+                      action={
+                        <SourceRowButton
+                          aria-label={`Add ${addressShown ? `${name} (${address})` : name}`}
+                          onClick={() => void handleAddDiscoveredServer(server)}
+                        >
+                          Add
+                        </SourceRowButton>
+                      }
+                    />
+                  );
+                })}
+              </div>
+            ) : hasSearched && !searching ? (
+              <p className="text-xs text-muted-foreground">No other computers found.</p>
+            ) : null}
+          </Section>
+        </>
       )}
       {visible && (
         <p className="text-xs text-muted-foreground">
