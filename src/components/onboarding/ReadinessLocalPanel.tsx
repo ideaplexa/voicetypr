@@ -49,6 +49,7 @@ const ABOUT: Record<string, string> = {
   "Large v3": "Many languages · largest",
   "Small (English)": "English",
   "Base (English)": "English · smallest",
+  TinyASR: "Many languages · about 40 MB per pack",
 };
 
 /** The on-device models the panel lists, recommended first. */
@@ -106,6 +107,9 @@ export function ReadinessLocalPanel({
       ((model.supported_languages?.length ?? 0) > 1 ? "Many languages" : "English");
     const percent = verifying ? 100 : Math.round(progress ?? 0);
     const total = model.size ?? 0;
+    const supported = model.engine === "tinyasr" && name === recommendedModel
+      ? true
+      : supportsSpokenLanguage(model, language);
     const status = ready
       ? currentModel === name ? `Ready on this ${machine}` : "Downloaded"
       : error
@@ -136,7 +140,7 @@ export function ReadinessLocalPanel({
                 {name === recommendedModel ? <Tag>Recommended</Tag> : null}
               </span>
               <span className="text-sm text-muted-foreground">
-                {supportsSpokenLanguage(model, language) ? about : `${about} · not your language`}
+                {supported ? about : `${about} · not your language`}
               </span>
             </span>
           </button>

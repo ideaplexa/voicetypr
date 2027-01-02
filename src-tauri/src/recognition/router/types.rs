@@ -141,6 +141,38 @@ pub struct Choice {
     pub evidence: Evidence,
 }
 
+/// A TinyASR recommendation: the pack to lead with and every pack the spoken
+/// languages need.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TinyAsrDownload {
+    pub choice: Choice,
+    pub packs: Vec<&'static str>,
+}
+
+/// The router's recommendation for the user's spoken languages. TinyASR
+/// recommendations carry every pack needed to cover them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Recommendation {
+    pub engine: &'static str,
+    pub model: &'static str,
+    pub reason: Reason,
+    pub evidence: Evidence,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<&'static str>,
+}
+
+impl Recommendation {
+    pub(crate) fn from_choice(choice: Choice) -> Self {
+        Self {
+            engine: choice.engine,
+            model: choice.model,
+            reason: choice.reason,
+            evidence: choice.evidence,
+            packs: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Route {
     /// What to run with everything downloaded; `None` when nothing speaks the language.
@@ -151,5 +183,21 @@ pub struct Route {
     pub others: Vec<Choice>,
     /// Keep the spoken-language intersection for deferred download offers.
     #[serde(skip)]
-    pub(crate) tinyasr_download: Option<Choice>,
+    pub(crate) tinyasr_download: Option<TinyAsrDownload>,
+    /// The router's pick for the whole spoken profile.
+    #[serde(skip)]
+    pub(crate) recommendation: Option<Recommendation>,
+}
+
+impl Route {
+    /// TinyASR packs needed for `choice`, when it is the route's TinyASR pick.
+    pub(crate) fn packs_for(&self, choice: Choice) -> Vec<&'static str> {
+        self.tinyasr_download
+            .as_ref()
+            .filter(|download| {
+                download.choice.engine == choice.engine && download.choice.model == choice.model
+            })
+            .map(|download| download.packs.clone())
+            .unwrap_or_default()
+    }
 }

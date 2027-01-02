@@ -80,9 +80,16 @@ export function useOnboardingPlace({
   const selectedModelName = settings?.current_model || null;
   const selectedModel = selectedModelName ? models[selectedModelName] : null;
   const localModelNames = useMemo(
-    () => modelOrder.filter((name) => models[name] && isLocalModel(models[name]) && models[name].engine !== "tinyasr"),
-    [modelOrder, models],
+    () => modelOrder.filter((name) =>
+      models[name] && isLocalModel(models[name]) &&
+      (models[name].engine !== "tinyasr" || preparation.showTinyAsr)),
+    [modelOrder, models, preparation.showTinyAsr],
   );
+  const localModels = useMemo(() => {
+    const tinyasr = models.tinyasr;
+    if (!tinyasr || !preparation.tinyasrSize || tinyasr.size === preparation.tinyasrSize) return models;
+    return { ...models, tinyasr: { ...tinyasr, size: preparation.tinyasrSize } };
+  }, [models, preparation.tinyasrSize]);
   const cloudModelNames = useMemo(
     () => modelOrder.filter((name) => models[name] && isCloudModel(models[name])),
     [modelOrder, models],
@@ -91,12 +98,17 @@ export function useOnboardingPlace({
     ? getCloudProviderByModel(cloudModelSetup)
     : undefined;
   const isModelReady = useCallback(
-    (name: string) =>
-      models[name]?.downloaded === true &&
-      !models[name]?.requires_setup &&
-      !verifyingModels.has(name) &&
-      downloadProgress[name] === undefined,
-    [models, verifyingModels, downloadProgress],
+    (name: string) => {
+      if (name === "tinyasr") {
+        return preparation.tinyasrReady && !preparation.tinyasrBusy &&
+          !verifyingModels.has(name) && downloadProgress[name] === undefined;
+      }
+      return models[name]?.downloaded === true &&
+        !models[name]?.requires_setup &&
+        !verifyingModels.has(name) &&
+        downloadProgress[name] === undefined;
+    },
+    [models, verifyingModels, downloadProgress, preparation.tinyasrReady, preparation.tinyasrBusy],
   );
   const localReady = Boolean(
     sourceType === "local" &&
@@ -255,16 +267,22 @@ export function useOnboardingPlace({
     await updateSettings({ transcription_acceleration: checked ? "auto" : "cpu" });
   };
 
+  const localDownloadProgress = preparation.tinyasrProgress === null
+    ? downloadProgress
+    : { ...downloadProgress, tinyasr: preparation.tinyasrProgress };
+  const localDownloadErrors = preparation.tinyasrProblem
+    ? { ...downloadErrors, tinyasr: preparation.tinyasrProblem }
+    : downloadErrors;
   const local = {
     localModelNames,
     recommendedModel: preparation.bestMatch,
     preparing: preparation.name,
     language: preparation.language,
-    models,
-    downloadProgress,
+    models: localModels,
+    downloadProgress: localDownloadProgress,
     downloadPhases,
     verifyingModels,
-    downloadErrors,
+    downloadErrors: localDownloadErrors,
     currentModel: settings?.current_model,
     isLoading,
     hasDownloadedLocalModel,
@@ -279,7 +297,7 @@ export function useOnboardingPlace({
     },
     onCancelDownload: (name: string) => {
       preparation.forget(name);
-      void cancelDownload(name);
+      if (name !== "tinyasr") void cancelDownload(name);
     },
     isModelReady,
     onGpuToggle: (checked: boolean) => {

@@ -22,6 +22,6 @@ mod windows_tests;
 
 pub use routing::route;
 pub(crate) use routing::{language_download_choice, recommendation, LanguageDownload};
-pub use types::{Choice, Evidence, Facts, Gpu, Machine, Reason, Route};
+pub use types::{Choice, Evidence, Facts, Gpu, Machine, Reason, Recommendation, Route};
 
 pub(super) use catalog::retain_whisper_candidates;

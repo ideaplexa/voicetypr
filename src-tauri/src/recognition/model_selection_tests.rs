@@ -155,11 +155,9 @@ fn bangla_user_with_no_models_installed_gets_offline_tinyasr_recommendation_not_
     assert!(
         matches!(
             recommendation(&facts),
-            Some(Choice {
-                engine: "tinyasr",
-                model: "bn",
-                ..
-            })
+            Some(choice) if choice.engine == "tinyasr"
+                && choice.model == "bn"
+                && choice.packs == vec!["bn"]
         ),
         "expected router recommendation to pick offline TinyASR bn pack, got {:?}",
         recommendation(&facts)

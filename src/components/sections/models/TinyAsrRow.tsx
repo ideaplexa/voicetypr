@@ -34,8 +34,8 @@ interface TinyAsrRowProps {
   loadingModel?: string | null;
   failedModel?: string | null;
   dictationLanguage?: string;
-  /** The router's pick, when it is one of TinyASR's packs. */
-  recommendedPack?: string;
+  /** The packs the router's pick needs; any missing one is offered here. */
+  recommendedPacks?: string[];
   /** The recommended row: its action is the page's one solid button. */
   primary?: boolean;
 }
@@ -49,7 +49,7 @@ export function TinyAsrRow({
   loadingModel,
   failedModel,
   dictationLanguage = "en",
-  recommendedPack,
+  recommendedPacks,
   primary,
 }: TinyAsrRowProps) {
   const { packs, busy, problem, change, setOpen } = tinyasr;
@@ -60,7 +60,13 @@ export function TinyAsrRow({
     missing && packs.length > 0 && !packs.some((pack) => pack.languages.includes(dictationLanguage));
   const selected = !activeRemoteServer && currentModel === model.name;
   const open = tinyasr.open ?? (selected && (missing || !hasPacks));
-  const recommended = packs.find((pack) => pack.id === recommendedPack && !pack.installed);
+  const needed = (recommendedPacks ?? [])
+    .map((id) => packs.find((pack) => pack.id === id))
+    .filter((pack): pack is Pack => Boolean(pack));
+  const missingNeeded = needed.filter((pack) => !pack.installed);
+  const recommended = missingNeeded.length > 0;
+  // The pack being downloaded shows its progress instead of its button.
+  const toDownload = missingNeeded.filter((pack) => busy?.id !== pack.id);
   // With the drawer open, the pack's own line shows the progress.
   const progress = !open && busy?.download ? busy : null;
   const progressPack = progress ? packs.find((pack) => pack.id === progress.id) : undefined;
@@ -116,16 +122,21 @@ export function TinyAsrRow({
                 label={`Downloading ${progressPack ? packNames(progressPack) : "TinyASR pack"}`}
                 percent={progress.percent}
               />
-            ) : recommended && busy?.id !== recommended.id ? (
-              <SourceRowButton
-                primary={primary}
-                disabled={Boolean(busy)}
-                onClick={() => void change(recommended.id, true).catch(() => undefined)}
-              >
-                <Download className="size-3.5" />
-                Download {recommendedFor(recommended, dictationLanguage)} ·{" "}
-                {formatModelSize(recommended.downloadBytes)}
-              </SourceRowButton>
+            ) : toDownload.length ? (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {toDownload.map((pack) => (
+                  <SourceRowButton
+                    key={pack.id}
+                    primary={primary}
+                    disabled={Boolean(busy)}
+                    onClick={() => void change(pack.id, true).catch(() => undefined)}
+                  >
+                    <Download className="size-3.5" />
+                    Download {recommendedFor(pack, dictationLanguage)} ·{" "}
+                    {formatModelSize(pack.downloadBytes)}
+                  </SourceRowButton>
+                ))}
+              </div>
             ) : null}
             {showRadio ? (
               <SourceRadio value={model.name} label="Use TinyASR" state={radioState} primary={primary && !recommended} />

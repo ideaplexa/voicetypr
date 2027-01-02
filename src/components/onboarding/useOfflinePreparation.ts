@@ -1,13 +1,18 @@
 import { languages } from "@/components/languages";
 import { useSettings } from "@/contexts/SettingsContext";
 import type { OnboardingDesktopProps } from "@/components/onboarding/onboardingTypes";
+import { useTinyAsrPacks, type Pack } from "@/components/sections/models/useTinyAsrPacks";
+import type { SwitchSource } from "@/lib/engine-switch";
 import { isLocalModel, type AppSettings, type ModelInfo } from "@/types";
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 export function supportsSpokenLanguage(model: ModelInfo, language: string): boolean {
-  // TinyASR needs the pack picker in Transcription, not the single-file downloader.
-  if (model.engine === "tinyasr") return false;
+  // TinyASR covers only the languages of the packs installed on this machine.
+  if (model.engine === "tinyasr") {
+    return language === "auto" || Boolean(model.supported_languages?.includes(language));
+  }
   if (model.supported_languages?.length) {
     return language === "auto"
       ? model.supported_languages.length > 1
@@ -68,6 +73,78 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
   // A warning belongs to the language it was raised for.
   const warningModel = warning?.language === language ? warning.model : null;
   const setWarningModel = (model: string | null) => setWarning(model ? { model, language } : null);
+  const tinyasrModel = management.models["tinyasr"];
+  const tinyasr = useTinyAsrPacks(Boolean(tinyasrModel), management.loadModels);
+  const [routerRecommendation, setRouterRecommendation] = useState<{
+    key: string;
+    source: SwitchSource | null;
+  } | null>(null);
+  const recommendationKey = settings
+    ? JSON.stringify([language, settings.spoken_languages ?? []])
+    : null;
+  useEffect(() => {
+    if (!tinyasrModel || recommendationKey === null) return;
+    let active = true;
+    void Promise.resolve()
+      .then(() => invoke<SwitchSource | null>("get_model_recommendation"))
+      .then((source) => {
+        if (active) setRouterRecommendation({ key: recommendationKey, source: source ?? null });
+      })
+      .catch(() => {
+        if (active) setRouterRecommendation({ key: recommendationKey, source: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [tinyasrModel, recommendationKey]);
+  const recommendation =
+    routerRecommendation?.key === recommendationKey ? routerRecommendation.source : null;
+  const tinyasrRecommended = recommendation?.engine === "tinyasr" && Boolean(tinyasrModel);
+  const tinyasrPacks = tinyasrRecommended
+    ? recommendation?.packs?.length
+      ? recommendation.packs
+      : recommendation?.model
+        ? [recommendation.model]
+        : []
+    : [];
+  const neededPacks = tinyasrPacks
+    .map((id) => tinyasr.packs.find((pack) => pack.id === id))
+    .filter((pack): pack is Pack => Boolean(pack));
+  const tinyasrReady =
+    tinyasrPacks.length > 0 && tinyasr.packs.length > 0
+      ? tinyasrPacks.every(
+          (id) => tinyasr.packs.find((pack) => pack.id === id)?.installed === true,
+        )
+      : Boolean(tinyasrModel?.downloaded && supportsSpokenLanguage(tinyasrModel, language));
+  const tinyasrBusy = Boolean(tinyasr.busy);
+  const tinyasrTotal = neededPacks.reduce(
+    (sum, pack) => sum + (pack.installed ? pack.diskBytes : pack.downloadBytes),
+    0,
+  );
+  const tinyasrDone = neededPacks.reduce(
+    (sum, pack) => sum + (pack.installed ? pack.diskBytes : 0),
+    0,
+  );
+  const activePack = tinyasr.busy?.download
+    ? neededPacks.find((pack) => pack.id === tinyasr.busy?.id)
+    : undefined;
+  const tinyasrProgress = tinyasr.busy?.download
+    ? tinyasrTotal > 0
+      ? Math.min(
+          100,
+          Math.round(
+            ((tinyasrDone +
+              (activePack
+                ? (activePack.downloadBytes * (tinyasr.busy.percent ?? 0)) / 100
+                : 0)) /
+              tinyasrTotal) *
+              100,
+          ),
+        )
+      : tinyasr.busy.percent
+    : null;
+  const tinyasrSize = tinyasrTotal || tinyasrModel?.size || 0;
+  const tinyasrProblem = tinyasr.problem || null;
   useEffect(() => {
     if (!settings || initialized.current || management.isLoading) return;
     initialized.current = true;
@@ -85,28 +162,35 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     });
   }, [settings, language, updateSettings, management]);
 
+  const supports = (model: ModelInfo, lang: string) =>
+    model.engine === "tinyasr"
+      ? tinyasrRecommended || supportsSpokenLanguage(model, lang)
+      : supportsSpokenLanguage(model, lang);
   const compatible = management.modelOrder.filter((name) => {
     const model = management.models[name];
-    return model && isLocalModel(model) && supportsSpokenLanguage(model, language);
+    if (!model || !isLocalModel(model)) return false;
+    return tinyasrRecommended ? model.engine === "tinyasr" : supports(model, language);
   });
   const selected = settings?.current_model;
   // The best match for the language, shown as "Recommended"; an already
   // selected compatible model still wins for what Continue prepares.
-  const bestMatch = bestRecommended(management, language);
+  const bestMatch = tinyasrRecommended ? "tinyasr" : bestRecommended(management, language);
   const recommended = (selected && compatible.includes(selected) ? selected : undefined) ?? bestMatch ?? compatible[0];
   const name = target ?? recommended;
   const model = name ? management.models[name] : undefined;
-  const ready = Boolean(model?.downloaded && !model.requires_setup && name &&
-    !management.verifyingModels.has(name) && settings?.current_model === name &&
-    settings?.current_model_engine === model.engine);
-
   const downloading = (modelName: string) =>
-    management.downloadProgress[modelName] !== undefined || management.verifyingModels.has(modelName);
+    modelName === "tinyasr"
+      ? tinyasrBusy
+      : management.downloadProgress[modelName] !== undefined || management.verifyingModels.has(modelName);
+  const ready = Boolean(name && model &&
+    (model.engine === "tinyasr" ? tinyasrReady : model.downloaded) && !model.requires_setup &&
+    !management.verifyingModels.has(name) && !downloading(name) &&
+    settings?.current_model === name && settings?.current_model_engine === model.engine);
 
   const prepare = async (modelName: string) => {
     const info = management.models[modelName];
     if (!info) return;
-    if (!supportsSpokenLanguage(info, language)) {
+    if (!supports(info, language)) {
       if (info.downloaded) toast.error("Choose a model that supports your language.");
       else setWarningModel(modelName);
       return;
@@ -114,15 +198,27 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     setTarget(modelName);
     // A model that still has to download leaves a working one in use until it is ready.
     const current = selected ? management.models[selected] : undefined;
-    const keepCurrent = !info.downloaded && selected !== modelName && Boolean(current && isLocalModel(current) && current.downloaded && !current.requires_setup);
+    const modelIsReady = info.engine === "tinyasr"
+      ? tinyasrReady
+      : Boolean(info.downloaded && !info.requires_setup);
+    const keepCurrent = !modelIsReady && selected !== modelName && Boolean(current && isLocalModel(current) && current.downloaded && !current.requires_setup);
     if (!keepCurrent) await updateSettings({ current_model: modelName, current_model_engine: info.engine });
+    if (info.engine === "tinyasr") {
+      for (const id of tinyasrPacks) {
+        if (!tinyasr.packs.find((pack) => pack.id === id)?.installed) {
+          await tinyasr.change(id, true);
+        }
+      }
+      return;
+    }
     if (!info.downloaded && !downloading(modelName)) await management.downloadModel(modelName);
   };
 
   // The chosen model takes over once its download has been checked.
   const targetInfo = target ? management.models[target] : undefined;
-  const targetArrived = Boolean(target && targetInfo?.downloaded && !targetInfo.requires_setup &&
-    !management.verifyingModels.has(target) && selected !== target);
+  const targetReady = Boolean(targetInfo && (targetInfo.engine === "tinyasr" ? tinyasrReady : targetInfo.downloaded && !targetInfo.requires_setup));
+  const targetArrived = Boolean(target && targetReady &&
+    !management.verifyingModels.has(target) && !downloading(target) && selected !== target);
   useEffect(() => {
     if (!targetArrived || !target || !targetInfo) return;
     void updateSettings({ current_model: target, current_model_engine: targetInfo.engine }).catch(() => {
@@ -132,6 +228,8 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
 
   return {
     language, savingLanguage, recommended, bestMatch, name, model, ready, warningModel,
+    showTinyAsr: Boolean(tinyasrModel) && (tinyasrRecommended || settings?.current_model_engine === "tinyasr"),
+    tinyasrReady, tinyasrBusy, tinyasrProgress, tinyasrSize, tinyasrProblem,
     /** Resolves to whether the language was saved; the step shows why when it wasn't. */
     changeLanguage: async (value: string) => {
       // One save at a time, so a later pick can never be overtaken by an earlier one.
@@ -143,11 +241,11 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
       picked.current = value;
       const patch = languageModelPatch(management, settings?.current_model, value);
       // A download already running is kept only when it can write the new language down.
-      const stopped = name && downloading(name) && !supportsSpokenLanguage(management.models[name], value) ? name : null;
+      const stopped = name && name !== "tinyasr" && downloading(name) && !supportsSpokenLanguage(management.models[name], value) ? name : null;
       try {
         await updateSettings({ speech_language: value, ...patch });
         localStorage.setItem(LANGUAGE_CHOSEN, value);
-        if (!name || stopped || !downloading(name)) setTarget(null);
+        if (!name || stopped || name === "tinyasr" || !downloading(name)) setTarget(null);
         setWarningModel(null);
         if (stopped) {
           // Stopped before the next one starts, so two large models never download at once.
@@ -172,12 +270,13 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     /** Picks a model without downloading it: that starts only from Download or Continue. */
     choose: async (modelName: string) => {
       const info = management.models[modelName];
-      if (!info || info.downloaded || !supportsSpokenLanguage(info, language)) return prepare(modelName);
+      const modelIsReady = info ? (info.engine === "tinyasr" ? tinyasrReady : info.downloaded) : false;
+      if (!info || modelIsReady || !supports(info, language)) return prepare(modelName);
       setTarget(modelName);
     },
     download: (modelName: string) => {
       const info = management.models[modelName];
-      if (info && !supportsSpokenLanguage(info, language)) setWarningModel(modelName);
+      if (info && !supports(info, language)) setWarningModel(modelName);
       else void prepare(modelName).catch(() => toast.error("Could not prepare offline dictation. Try again."));
     },
     /** A cancelled download stops being the model later steps wait for. */
@@ -190,7 +289,7 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     leaveLocal: () => setTarget(null),
     dismissWarning: () => setWarningModel(null),
     confirmDownload: () => {
-      if (warningModel) void management.downloadModel(warningModel);
+      if (warningModel && warningModel !== "tinyasr") void management.downloadModel(warningModel);
       setWarningModel(null);
     },
   };

@@ -58,7 +58,7 @@ export function packList(packs: Pack[], language: string, query: string) {
  * TinyASR's packs and the one change in flight. Held above the row so a download
  * keeps its progress while the row's drawer is closed or the row moves.
  */
-export function useTinyAsrPacks(available: boolean, refresh: () => Promise<void>) {
+export function useTinyAsrPacks(available: boolean, refresh: () => Promise<unknown>) {
   const [packs, setPacks] = useState<Pack[]>([]);
   const [busy, setBusy] = useState<PackChange | null>(null);
   const [problem, setProblem] = useState("");

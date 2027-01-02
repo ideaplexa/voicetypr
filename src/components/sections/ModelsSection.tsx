@@ -210,14 +210,19 @@ export function ModelsSection({
       ? engineSwitch.change
       : null;
   const dismiss = { label: "Got it", secondary: true, run: () => { setUndoProblem(null); engineSwitch.dismiss(); } };
-  const startRecommendedDownload = (target: { engine: string; model: string }) => {
+  const startRecommendedDownload = async (target: { engine: string; model: string; packs?: string[] }) => {
     if (target.engine === "tinyasr") {
-      return tinyasr.change(target.model, true);
+      const packs = target.packs?.length ? target.packs : [target.model];
+      for (const id of packs) {
+        if (!tinyasr.packs.find((pack) => pack.id === id)?.installed) {
+          await tinyasr.change(id, true);
+        }
+      }
+      return;
     }
     if (currentDownloadProgress(target.model) === undefined && !verifyingModels.has(target.model)) {
-      return onDownload(target.model);
+      await onDownload(target.model);
     }
-    return undefined;
   };
   let notice: { kind: "engine-switch" | "language"; value: ModelLanguageNotice } | null = null;
   if (held && (cloudNoticeId === undefined || sourceFilter === "local")) {

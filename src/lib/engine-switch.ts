@@ -28,6 +28,8 @@ export interface SwitchSource {
   engine: SpeechModelEngine;
   model: string;
   label: string;
+  /** TinyASR packs needed for the spoken languages; absent for other engines. */
+  packs?: string[];
 }
 
 /** A model switch the user has not dismissed yet (`commands::engine_switch`). */

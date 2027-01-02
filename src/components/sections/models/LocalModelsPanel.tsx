@@ -122,7 +122,11 @@ export function LocalModelsPanel({
         loadingModel={rowActions.loadingModel}
         failedModel={rowActions.failedModel}
         dictationLanguage={rowActions.dictationLanguage}
-        recommendedPack={recommended ? recommendation?.model : undefined}
+        recommendedPacks={
+          recommended && recommendation?.engine === "tinyasr"
+            ? (recommendation.packs?.length ? recommendation.packs : [recommendation.model])
+            : undefined
+        }
         primary={Boolean(recommended)}
       />
     ) : (

@@ -31,6 +31,9 @@ pub struct Source {
     pub engine: String,
     pub model: String,
     pub label: String,
+    /// TinyASR packs needed for the spoken languages; empty for other engines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
 }
 
 /// One switch the user has not dismissed yet; the Models section shows it until then.
@@ -102,7 +105,11 @@ pub async fn get_model_recommendation(app: AppHandle) -> Result<Option<Source>, 
     let choice =
         crate::recognition::recommend_for_settings(&app, &settings.speech_language, &spoken).await;
     Ok(match choice {
-        Some(choice) => Some(source(&app, choice.engine, choice.model).await),
+        Some(choice) => {
+            let mut source = source(&app, choice.engine, choice.model).await;
+            source.packs = choice.packs.iter().map(|pack| (*pack).to_owned()).collect();
+            Some(source)
+        }
         None => None,
     })
 }
@@ -156,10 +163,18 @@ pub async fn set_speech_language(
         LanguageDecision::Save { settings, target } => (*settings, target),
         LanguageDecision::Hold(offer) => {
             let (download, guidance) = match offer {
-                LanguageDownload::Model(choice) => (
-                    Some(source(&app, choice.engine, choice.model).await),
-                    (choice.reason == Reason::TooSlowHere).then_some(LanguageGuidance::Slow),
-                ),
+                LanguageDownload::Model(choice) => {
+                    let mut download = source(&app, choice.engine, choice.model).await;
+                    download.packs = route
+                        .packs_for(choice)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    (
+                        Some(download),
+                        (choice.reason == Reason::TooSlowHere).then_some(LanguageGuidance::Slow),
+                    )
+                }
                 LanguageDownload::Cloud => (
                     None,
                     (!crate::enterprise_policy::current().blocks_cloud_stt())
@@ -234,7 +249,7 @@ pub async fn switch_when_downloaded(
     id: Option<u64>,
 ) -> Result<bool, String> {
     if let Some(id) = id {
-        {
+        let download = {
             let mut slot = pending();
             let Some(request) = slot.as_mut().filter(|request| {
                 request.id == id
@@ -247,13 +262,16 @@ pub async fn switch_when_downloaded(
                 return Ok(false);
             };
             request.downloading = true;
-        }
+            request.download.clone()
+        };
         pending_changed(&app);
-        if crate::recognition::is_downloaded(&app, &model).await
-            && !super::model::is_model_operation_active(&app, &model)
-        {
-            model_downloaded(&app, &model).await;
-            return Ok(false);
+        if let Some(download) = download {
+            if all_downloaded(&app, &download).await
+                && !super::model::is_model_operation_active(&app, &model)
+            {
+                model_downloaded(&app, &model).await;
+                return Ok(false);
+            }
         }
         return Ok(true);
     }
@@ -284,7 +302,12 @@ pub async fn switch_when_downloaded(
         return Ok(false);
     }
     let from = source(&app, engine_in_use, model_in_use).await;
-    let download = source(&app, &engine, &model).await;
+    let mut download = source(&app, &engine, &model).await;
+    download.packs = route
+        .packs_for(choice)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let armed = super::settings::when_local_selection_is(&app, &settings, || {
         let mut slot = pending();
         if slot.is_some() || !choice_is_current(revision) {
@@ -305,14 +328,29 @@ pub async fn switch_when_downloaded(
     .await?;
     if armed {
         pending_changed(&app);
-        if crate::recognition::is_downloaded(&app, &model).await
-            && !super::model::is_model_operation_active(&app, &model)
-        {
-            model_downloaded(&app, &model).await;
-            return Ok(false);
+        let download = get_pending_language().and_then(|request| request.download);
+        if let Some(download) = download {
+            if all_downloaded(&app, &download).await
+                && !super::model::is_model_operation_active(&app, &model)
+            {
+                model_downloaded(&app, &model).await;
+                return Ok(false);
+            }
         }
     }
     Ok(armed)
+}
+
+async fn all_downloaded(app: &AppHandle, download: &Source) -> bool {
+    if !crate::recognition::is_downloaded(app, &download.model).await {
+        return false;
+    }
+    for pack in &download.packs {
+        if !crate::recognition::is_downloaded(app, pack).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// The switch the user has not dismissed yet.
@@ -368,13 +406,15 @@ pub async fn undo_engine_switch(app: AppHandle) -> Result<UndoOutcome, String> {
     if let Err(error) = super::settings::update_tray_menu(app.clone()).await {
         log::warn!("Tray menu not refreshed after undoing a model switch: {error}");
     }
-    Ok(UndoOutcome::Restored { change: switch })
+    Ok(UndoOutcome::Restored {
+        change: Box::new(switch),
+    })
 }
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum UndoOutcome {
-    Restored { change: EngineSwitch },
+    Restored { change: Box<EngineSwitch> },
     Removed,
     Changed,
 }

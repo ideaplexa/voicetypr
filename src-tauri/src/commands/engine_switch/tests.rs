@@ -12,6 +12,7 @@ fn route(ready: Option<(&'static str, &'static str)>) -> Route {
         }),
         others: Vec::new(),
         tinyasr_download: None,
+        recommendation: None,
     }
 }
 
@@ -39,11 +40,13 @@ fn awaiting_turbo() -> PendingLanguage {
             engine: V3.0.into(),
             model: V3.1.into(),
             label: "Parakeet V3".into(),
+            packs: Vec::new(),
         },
         download: Some(Source {
             engine: "whisper".into(),
             model: "large-v3-turbo".into(),
             label: "Large v3 Turbo".into(),
+            packs: Vec::new(),
         }),
         guidance: None,
         downloading: true,
@@ -108,6 +111,7 @@ fn t10_holds_an_unsupported_language_without_a_settings_write() {
         ready: None,
         others: vec![],
         tinyasr_download: None,
+        recommendation: None,
     };
     let decision = decide_language(&settings, "ja", true, false, true, &route);
     match decision {
@@ -272,11 +276,13 @@ fn tinyasr_pack_download_resolves_and_switches_to_canonical_tinyasr_model() {
             engine: V3.0.into(),
             model: V3.1.into(),
             label: "Parakeet V3".into(),
+            packs: Vec::new(),
         },
         download: Some(Source {
             engine: "tinyasr".into(),
             model: "bn".into(),
             label: "TinyASR (bn)".into(),
+            packs: vec!["bn".into()],
         }),
         guidance: None,
         downloading: true,

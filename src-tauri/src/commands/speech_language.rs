@@ -93,6 +93,9 @@ pub struct LanguageAlternative {
     pub engine: String,
     pub model: String,
     pub label: String,
+    /// TinyASR packs needed for the spoken languages; empty for other engines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -183,6 +186,7 @@ pub(crate) fn best_alternative(
                 engine: engine.clone(),
                 model: engine.clone(),
                 label: label.clone(),
+                packs: Vec::new(),
             })
     };
     let mut ready: Vec<_> = local
@@ -203,6 +207,7 @@ pub(crate) fn best_alternative(
                 engine: engine.clone(),
                 model: model.clone(),
                 label: label.clone(),
+                packs: Vec::new(),
             })
     };
     let first = if on_device {
@@ -218,6 +223,7 @@ pub(crate) fn best_alternative(
                 engine: engine.clone(),
                 model: engine.clone(),
                 label: label.clone(),
+                packs: Vec::new(),
             })
     })
 }
@@ -331,18 +337,17 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
         .collect();
     let on_device = !remote && matches!(engine, "whisper" | "parakeet" | "tinyasr");
     let alternative = best_alternative(resolution.requested(), on_device, &cloud_with_key, &ready);
-    let offer = if on_device && alternative.is_none() {
+    let (offer, route) = if on_device && alternative.is_none() {
         let requested = resolution.requested();
         let spoken = super::settings::normalize_spoken_languages(
             settings.spoken_languages.clone(),
             requested,
         );
         let route = crate::recognition::route_now(&app, requested, &spoken).await;
-        Some(crate::recognition::router::language_download_choice(
-            &route, requested,
-        ))
+        let offer = crate::recognition::router::language_download_choice(&route, requested);
+        (Some(offer), Some(route))
     } else {
-        None
+        (None, None)
     };
     let no_local_model = matches!(
         offer,
@@ -354,10 +359,20 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
     // Only a model that is not here yet, and never the selected one.
     let to_download = match offer {
         Some(crate::recognition::router::LanguageDownload::Model(choice))
-            if (choice.engine, choice.model) != (engine, settings.current_model.as_str())
-                && !crate::recognition::is_downloaded(&app, choice.model).await =>
+            if (choice.engine, choice.model) != (engine, settings.current_model.as_str()) =>
         {
-            Some(choice)
+            let mut downloaded = crate::recognition::is_downloaded(&app, choice.model).await;
+            if downloaded {
+                if let Some(route) = route.as_ref() {
+                    for pack in route.packs_for(choice) {
+                        if !crate::recognition::is_downloaded(&app, pack).await {
+                            downloaded = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            (!downloaded).then_some(choice)
         }
         _ => None,
     };
@@ -366,6 +381,13 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
             engine: choice.engine.to_string(),
             model: choice.model.to_string(),
             label: super::engine_switch::label(&app, choice.engine, choice.model).await,
+            packs: route
+                .as_ref()
+                .map(|route| route.packs_for(choice))
+                .unwrap_or_default()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         }),
         None => None,
     };

@@ -189,12 +189,10 @@ fn moi_1533_t9_no_recommendation_line_for_small_above_cutoff() {
             // Whisper small is never recommended for Bangla; offline TinyASR pack wins.
             assert!(
                 matches!(
-                    rec,
-                    Some(Choice {
-                        engine: "tinyasr",
-                        model: "bn",
-                        ..
-                    })
+                    rec.as_ref(),
+                    Some(choice) if choice.engine == "tinyasr"
+                        && choice.model == "bn"
+                        && choice.packs == vec!["bn"]
                 ),
                 "expected offline TinyASR bn pack for Bangla, got {rec:?}"
             );

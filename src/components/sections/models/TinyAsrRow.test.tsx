@@ -106,6 +106,35 @@ describe("TinyASR in the local models list", () => {
     expect(invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "bn", download: true });
   });
 
+  it("offers every missing pack for a multi-pack recommendation", async () => {
+    render(<Panel language="bn" recommendation={{ engine: "tinyasr", model: "bn", label: "TinyASR (bn)", packs: ["bn", "en-ru-uk"] }} />);
+    await userEvent.click(await screen.findByRole("button", { name: /Download Bangla/ }));
+    expect(invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "bn", download: true });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Download English/ })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: /Download English/ }));
+    expect(invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "en-ru-uk", download: true });
+  });
+
+  it("shows Use TinyASR when every recommended pack is installed", async () => {
+    const installed = packs.map((pack) =>
+      pack.id === "bn" || pack.id === "en-ru-uk"
+        ? { ...pack, installed: true, diskBytes: pack.downloadBytes }
+        : pack,
+    );
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "tinyasr_packs" ? installed : undefined,
+    );
+    render(
+      <Panel
+        model={{ ...installedTiny, supported_languages: ["auto", "bn", "en", "ru", "uk"] }}
+        language="bn"
+        recommendation={{ engine: "tinyasr", model: "bn", label: "TinyASR", packs: ["bn", "en-ru-uk"] }}
+      />,
+    );
+    expect(await screen.findByRole("radio", { name: "Use TinyASR" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Download Bangla/ })).not.toBeInTheDocument();
+  });
+
   it("ranks the English packs as the backend picks them", () => {
     expect(packList(packs, "en", "").slice(0, 2).map((pack) => pack.id)).toEqual(["en-ru-uk", "en-es-it-pt"]);
     const installed = packs.map((pack) => ({ ...pack, installed: pack.id === "en-fa" || pack.id === "bn" }));

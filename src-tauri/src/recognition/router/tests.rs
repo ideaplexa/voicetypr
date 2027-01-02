@@ -7,8 +7,8 @@ use super::measurements::{
     WHISPER,
 };
 use super::routing::{language_download_choice, recommendation, route, LanguageDownload};
-use super::test_support::{best, route_for, route_spoken, MAC, WINDOWS_CPU};
-use super::types::{Evidence, Facts, Gpu, Machine, Reason};
+use super::test_support::{best, route_for, route_spoken, MAC, WINDOWS_CPU, WINDOWS_GPU};
+use super::types::{Evidence, Facts, Gpu, Machine, Reason, Recommendation};
 use crate::whisper::manager::MULTILINGUAL_SMALL;
 
 #[test]
@@ -212,7 +212,10 @@ fn nano_is_the_download_and_only_an_installed_2b_on_a_16_gib_mac_can_lead() {
             let download = empty.best.unwrap();
             assert_eq!(download.model, NANO_8BIT);
             assert_eq!(download.evidence, Evidence::Measured(COHERE_HELD_OUT));
-            assert_eq!(recommendation(&facts), Some(download));
+            assert_eq!(
+                recommendation(&facts),
+                Some(Recommendation::from_choice(download))
+            );
             assert_eq!(
                 language_download_choice(&empty, language),
                 LanguageDownload::Model(download)
@@ -487,6 +490,116 @@ fn x86_host_isa_applies_before_ranking_even_with_a_proven_gpu() {
                 assert_eq!(r.best.unwrap().engine, "whisper");
             }
         });
+    }
+}
+
+#[test]
+fn bangla_recommends_tinyasr_on_every_machine_not_whisper_turbo() {
+    for machine in [MAC, Machine::MacIntel, WINDOWS_GPU, WINDOWS_CPU] {
+        let facts = Facts {
+            machine,
+            language: "bn",
+            spoken: &["bn"],
+            downloaded: &BTreeSet::new(),
+            cloud_keys: &[],
+            cloud_models: &[],
+            cloud_allowed: false,
+        };
+        let rec = recommendation(&facts)
+            .unwrap_or_else(|| panic!("no recommendation for Bangla on {machine:?}"));
+        assert_eq!(rec.engine, "tinyasr", "{machine:?}");
+        assert_eq!(rec.model, "bn", "{machine:?}");
+        assert_eq!(rec.packs, vec!["bn"], "{machine:?}");
+        let routed = route(&facts);
+        assert!(
+            routed.best.is_none_or(|choice| choice.model != TURBO),
+            "{machine:?} recommended Whisper Turbo for Bangla: {:?}",
+            routed.best
+        );
+        assert!(
+            matches!(
+                language_download_choice(&routed, "bn"),
+                LanguageDownload::Model(choice) if choice.engine == "tinyasr" && choice.model == "bn"
+            ),
+            "{machine:?}"
+        );
+    }
+}
+
+#[test]
+fn english_and_bangla_recommends_tinyasr_with_both_packs() {
+    for machine in [MAC, Machine::MacIntel, WINDOWS_GPU, WINDOWS_CPU] {
+        for (language, spoken, expected) in [
+            ("en", &["en", "bn"][..], vec!["en-ru-uk", "bn"]),
+            ("bn", &["bn", "en"][..], vec!["bn", "en-ru-uk"]),
+        ] {
+            let facts = Facts {
+                machine,
+                language,
+                spoken,
+                downloaded: &BTreeSet::new(),
+                cloud_keys: &[],
+                cloud_models: &[],
+                cloud_allowed: false,
+            };
+            let rec = recommendation(&facts)
+                .unwrap_or_else(|| panic!("no recommendation for {spoken:?} on {machine:?}"));
+            assert_eq!(rec.engine, "tinyasr", "{machine:?} {spoken:?}");
+            assert_eq!(rec.packs, expected, "{machine:?} {spoken:?}");
+            assert_eq!(rec.model, expected[0], "{machine:?} {spoken:?}");
+            assert_ne!(rec.model, TURBO, "{machine:?} {spoken:?}");
+            assert!(
+                matches!(
+                    language_download_choice(&route(&facts), language),
+                    LanguageDownload::Model(choice) if choice.engine == "tinyasr"
+                ),
+                "{machine:?} {spoken:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn english_only_on_apple_silicon_still_recommends_parakeet_ultra() {
+    let facts = Facts {
+        machine: MAC,
+        language: "en",
+        spoken: &["en"],
+        downloaded: &BTreeSet::new(),
+        cloud_keys: &[],
+        cloud_models: &[],
+        cloud_allowed: false,
+    };
+    let rec = recommendation(&facts).unwrap();
+    assert_eq!((rec.engine, rec.model), ("parakeet", ULTRA));
+    assert!(rec.packs.is_empty());
+}
+
+#[test]
+fn other_high_wer_whisper_languages_recommend_tinyasr() {
+    for machine in [MAC, Machine::MacIntel, WINDOWS_GPU, WINDOWS_CPU] {
+        for (language, expected_pack) in [
+            ("gu", "gu-bn-pa-si-or-as"),
+            ("mr", "hi-mr-ur"),
+            ("te", "ta-te-kn-ml"),
+            ("fa", "fa"),
+        ] {
+            let facts = Facts {
+                machine,
+                language,
+                spoken: &[language],
+                downloaded: &BTreeSet::new(),
+                cloud_keys: &[],
+                cloud_models: &[],
+                cloud_allowed: false,
+            };
+            let rec = recommendation(&facts)
+                .unwrap_or_else(|| panic!("no recommendation for {language} on {machine:?}"));
+            assert_eq!(rec.engine, "tinyasr", "{machine:?} {language}");
+            assert_eq!(rec.model, expected_pack, "{machine:?} {language}");
+            assert_eq!(rec.packs, vec![expected_pack], "{machine:?} {language}");
+            assert_ne!(rec.model, TURBO, "{machine:?} {language}");
+        }
     }
 }
 
