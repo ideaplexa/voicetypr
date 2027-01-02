@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getErrorMessage } from "@/utils/error";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -20,6 +21,8 @@ interface SonioxCleanupResult {
   skippedUnknown: number;
   errors: string[];
 }
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 /**
  * Soniox retains every dictation as a stored file + transcription record
@@ -94,54 +97,49 @@ export function SonioxStorageCard() {
     }
   };
 
-  const action = (
-    <Button
-      size="sm"
-      variant="outline"
-      onClick={() => void handleCleanup()}
-      disabled={cleaning}
-      aria-label="Clean up stored files"
-    >
-      {cleaning ? (
-        <>
-          <Spinner className="size-4" />
-          {progress ? ` ${progress.deleted}/${progress.total}` : " Cleaning…"}
-        </>
-      ) : (
-        "Clean up stored files"
-      )}
-    </Button>
-  );
-  const explanation = (
-    <p className="text-xs leading-[normal] text-muted-foreground">
-      Voicetypr deletes each uploaded audio file from Soniox after transcription; cleanup retries
-      records created this session. Soniox automatically deletes async files and transcription
-      records after 30 days.
-    </p>
-  );
-  const usage = (
-    <p
-      className="text-xs leading-[normal] text-muted-foreground"
-      data-testid="soniox-storage-counts"
-    >
-      {counts
-        ? `Stored files: ${counts.filesTotal} · Stored transcriptions: ${counts.transcriptionsTotal}`
-        : countError
-          ? `Could not read storage usage: ${countError}`
-          : "Reading storage usage…"}
-    </p>
-  );
+  const usage = counts
+    ? `In your account: ${plural(counts.filesTotal, "file")}, ${plural(counts.transcriptionsTotal, "transcript")}.`
+    : countError
+      ? `Could not read storage usage: ${countError}`
+      : "Reading storage usage…";
 
   return (
-    <div className="border-t border-border px-4 py-3" data-testid="soniox-storage-footer">
-      <div className="flex flex-wrap items-start gap-3">
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <p className="text-xs font-medium leading-[normal] text-foreground">Stored files</p>
-          {explanation}
-          {usage}
-        </div>
-        <div className="shrink-0">{action}</div>
-      </div>
+    <div
+      className="-mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pb-3 pl-14 pr-4"
+      data-testid="soniox-storage-footer"
+    >
+      <p
+        className="min-w-0 flex-1 text-xs leading-[normal] text-muted-foreground"
+        data-testid="soniox-storage-counts"
+      >
+        Voicetypr deletes each upload after transcription. {usage}
+      </p>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              size="sm"
+              variant="link"
+              className="h-auto shrink-0 px-0 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => void handleCleanup()}
+              disabled={cleaning}
+            />
+          }
+        >
+          {cleaning ? (
+            <>
+              <Spinner className="size-3" />
+              {progress ? ` ${progress.deleted}/${progress.total}` : " Cleaning…"}
+            </>
+          ) : (
+            "Retry cleanup"
+          )}
+        </TooltipTrigger>
+        <TooltipContent>
+          Retries cleanup of records created this session. Soniox automatically deletes async files
+          and transcription records after 30 days.
+        </TooltipContent>
+      </Tooltip>
     </div>
   );
 }

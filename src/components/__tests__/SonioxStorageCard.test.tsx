@@ -43,10 +43,16 @@ describe("SonioxStorageCard", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Stored files: 940 · Stored transcriptions: 1900/),
+        screen.getByText(/In your account: 940 files, 1900 transcripts/),
       ).toBeInTheDocument();
     });
     expect(invokeMock).toHaveBeenCalledWith("get_soniox_storage_counts");
+  });
+
+  it("explains the 30-day deletion in the cleanup button's tooltip", async () => {
+    render(<SonioxStorageCard />);
+    await userEvent.setup().hover(screen.getByRole("button", { name: "Retry cleanup" }));
+    expect(await screen.findByText(/transcription records after 30 days/)).toBeInTheDocument();
   });
 
   it("shows the count error instead of usage when the read fails", async () => {
@@ -92,7 +98,7 @@ describe("SonioxStorageCard", () => {
 
     render(<SonioxStorageCard />);
 
-    const button = await screen.findByRole("button", { name: /clean up stored files/i });
+    const button = await screen.findByRole("button", { name: /retry cleanup/i });
     await user.click(button);
 
     await waitFor(() => {
@@ -105,7 +111,7 @@ describe("SonioxStorageCard", () => {
       ),
     );
     await waitFor(() => {
-      expect(screen.getByText(/Stored files: 0 · Stored transcriptions: 0/)).toBeInTheDocument();
+      expect(screen.getByText(/In your account: 0 files, 0 transcripts/)).toBeInTheDocument();
     });
   });
 
@@ -131,15 +137,15 @@ describe("SonioxStorageCard", () => {
       return null;
     });
     render(<SonioxStorageCard />);
-    await user.click(screen.getByRole("button", { name: "Clean up stored files" }));
+    await user.click(screen.getByRole("button", { name: "Retry cleanup" }));
     await waitFor(() =>
       expect(toast.warning).toHaveBeenCalledWith(
         "Deleted 2 stored records (1 still processing) — 4 unrecognized records left untouched; review them in the Soniox console — 1 failed",
       ),
     );
     expect(toast.success).not.toHaveBeenCalled();
-    expect(screen.getByText(/Stored files: 3 · Stored transcriptions: 5/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Clean up stored files" })).not.toBeDisabled();
+    expect(screen.getByText(/In your account: 3 files, 5 transcripts/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry cleanup" })).not.toBeDisabled();
   });
 
   it.each([
@@ -164,14 +170,14 @@ describe("SonioxStorageCard", () => {
         };
       });
       render(<SonioxStorageCard />);
-      await userEvent.setup().click(screen.getByRole("button", { name: "Clean up stored files" }));
+      await userEvent.setup().click(screen.getByRole("button", { name: "Retry cleanup" }));
       const protectedCount = skippedActive + skippedActiveJobs;
       await waitFor(() =>
         expect(toast.success).toHaveBeenCalledWith(
           `Deleted 0 stored records — ${protectedCount} protected record${protectedCount === 1 ? "" : "s"} left untouched (active jobs or referenced files)`,
         ),
       );
-      expect(screen.getByText(/Stored files: 5 · Stored transcriptions: 5/)).toBeInTheDocument();
+      expect(screen.getByText(/In your account: 5 files, 5 transcripts/)).toBeInTheDocument();
     },
   );
 
@@ -189,13 +195,13 @@ describe("SonioxStorageCard", () => {
 
     render(<SonioxStorageCard />);
 
-    const button = await screen.findByRole("button", { name: /clean up stored files/i });
+    const button = await screen.findByRole("button", { name: /retry cleanup/i });
     await user.click(button);
 
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith("Soniox API key not set");
     });
-    expect(screen.getByRole("button", { name: /clean up stored files/i })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /retry cleanup/i })).not.toBeDisabled();
   });
 
   it.each([false, true])(
@@ -217,12 +223,12 @@ describe("SonioxStorageCard", () => {
         return null;
       });
       render(<SonioxStorageCard />);
-      await screen.findByText(/Stored files: 7 · Stored transcriptions: 8/);
-      await user.click(screen.getByRole("button", { name: "Clean up stored files" }));
+      await screen.findByText(/In your account: 7 files, 8 transcripts/);
+      await user.click(screen.getByRole("button", { name: "Retry cleanup" }));
       await screen.findByText(
         refreshFails
           ? /Could not read storage usage: Storage usage unavailable/
-          : /Stored files: 2 · Stored transcriptions: 3/,
+          : /In your account: 2 files, 3 transcripts/,
       );
       expect(toast.error).toHaveBeenCalledWith(
         "Cleanup timed out; some records may have been removed",
@@ -231,12 +237,12 @@ describe("SonioxStorageCard", () => {
         invokeMock.mock.calls.filter(([cmd]) => cmd === "get_soniox_storage_counts"),
       ).toHaveLength(2);
       await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Clean up stored files" })).not.toBeDisabled(),
+        expect(screen.getByRole("button", { name: "Retry cleanup" })).not.toBeDisabled(),
       );
     },
   );
 
-  it("keeps the cleanup button named during progress and explains untouched records", async () => {
+  it("disables the cleanup button during progress and explains untouched records", async () => {
     const user = userEvent.setup();
     let finishCleanup!: (value: unknown) => void;
     invokeMock.mockImplementation((cmd: string) => {
@@ -251,8 +257,8 @@ describe("SonioxStorageCard", () => {
       return Promise.resolve(null);
     });
     render(<SonioxStorageCard />);
-    await user.click(screen.getByRole("button", { name: "Clean up stored files" }));
-    expect(screen.getByRole("button", { name: "Clean up stored files" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Retry cleanup" }));
+    expect(screen.getByRole("button", { name: /cleaning/i })).toBeDisabled();
     finishCleanup({
       deletedTranscriptions: 0,
       deletedFiles: 0,
@@ -269,7 +275,7 @@ describe("SonioxStorageCard", () => {
         ),
       ),
     );
-    expect(screen.getByRole("button", { name: "Clean up stored files" })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry cleanup" })).not.toBeDisabled();
   });
 
   it("surfaces the native message when cleanup rejects with a plain string", async () => {
@@ -288,12 +294,12 @@ describe("SonioxStorageCard", () => {
 
     render(<SonioxStorageCard />);
 
-    const button = await screen.findByRole("button", { name: /clean up stored files/i });
+    const button = await screen.findByRole("button", { name: /retry cleanup/i });
     await user.click(button);
 
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith("cleanup failed: soniox storage unreachable");
     });
-    expect(screen.getByRole("button", { name: /clean up stored files/i })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /retry cleanup/i })).not.toBeDisabled();
   });
 });

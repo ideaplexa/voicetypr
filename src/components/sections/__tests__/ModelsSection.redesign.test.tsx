@@ -180,16 +180,17 @@ describe("Transcription page redesign", () => {
     for (const brand of ["soniox", "deepgram", "muse", "assemblyai", "openai", "groq", "cohere", "gemini"]) {
       expect(group.querySelector(`[data-brand="provider-${brand}"]`)).not.toBeNull();
     }
-    // Live providers stream words while you speak.
-    expect(within(group).getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
-    expect(within(group).getByText("Muse Voice Transcribe 1.0 · Realtime, a sentence at a time · Audio files")).toBeInTheDocument();
-    expect(within(group).getAllByText(/Realtime · Audio files/)).toHaveLength(2);
-    expect(within(group).getByText("Realtime in 32 languages · Audio files")).toBeInTheDocument();
-    // Final-only providers are Batch.
-    expect(within(group).getByText("GPT Transcribe · Batch · Audio files")).toBeInTheDocument();
-    expect(within(group).getByText("Cohere Transcribe 2 · Batch · Audio files")).toBeInTheDocument();
-    expect(within(group).getByText("Gemini Transcribe 1 · Batch · Audio files")).toBeInTheDocument();
-    expect(within(group).getAllByText(/Batch · Audio files/)).toHaveLength(4);
+    const row = (id: string) =>
+      within(group.querySelector(`[data-provider="${id}"]`) as HTMLElement);
+    for (const live of ["soniox", "deepgram", "muse", "assemblyai"]) {
+      expect(row(live).getByText("Realtime")).toBeInTheDocument();
+    }
+    for (const final of ["openai", "groq", "cohere", "gemini"]) {
+      expect(row(final).getByText("Batch")).toBeInTheDocument();
+    }
+    expect(row("muse").getByText("A sentence at a time")).toBeInTheDocument();
+    expect(row("assemblyai").getByText("In 32 languages")).toBeInTheDocument();
+    expect(group).not.toHaveTextContent("Audio files");
     // Model dropdowns only for multi-model providers.
     for (const multi of ["Deepgram", "AssemblyAI", "Groq"]) {
       expect(within(group).getByRole("combobox", { name: `${multi} transcription model` })).toBeInTheDocument();
@@ -197,7 +198,7 @@ describe("Transcription page redesign", () => {
     for (const single of ["Soniox", "Meta Muse", "OpenAI", "Cohere", "Gemini"]) {
       expect(within(group).queryByRole("combobox", { name: `${single} transcription model` })).not.toBeInTheDocument();
     }
-    expect(screen.getByText(/Uses your own account\. Your audio goes to the provider you pick/)).toBeInTheDocument();
+    expect(screen.getByText(/Uses your own account\. Audio goes to the provider you pick/)).toBeInTheDocument();
   });
 
   it("nests Soniox stored files inside the connected Soniox row", async () => {
@@ -213,13 +214,10 @@ describe("Transcription page redesign", () => {
 
     expect(within(deepgramRow as HTMLElement).queryByTestId("soniox-storage-footer")).toBeNull();
     expect(screen.getAllByTestId("soniox-storage-footer")).toHaveLength(1);
-    expect(storage).toHaveTextContent(
-      "Soniox automatically deletes async files and transcription records after 30 days.",
-    );
     expect(
-      await within(storage).findByText(/Stored files: 0 · Stored transcriptions: 0/),
+      await within(storage).findByText(/In your account: 0 files, 0 transcripts/),
     ).toBeInTheDocument();
-    expect(within(storage).getByRole("button", { name: "Clean up stored files" })).toBeInTheDocument();
+    expect(within(storage).getByRole("button", { name: "Retry cleanup" })).toBeInTheDocument();
   });
 
   it("groups local models into the router's pick, downloaded rows, and a collapsed catalog", async () => {

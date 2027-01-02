@@ -160,7 +160,7 @@ describe("Transcription languages", () => {
     expect(within(notice).queryByRole("button", { name: /download/i })).not.toBeInTheDocument();
     await userEvent.click(within(notice).getByRole("button", { name: "See cloud models" }));
     expect(screen.getByRole("button", { name: "Cloud", pressed: true })).toBeVisible();
-    expect(screen.getByText("Cloud providers", { exact: true })).toBeVisible();
+    expect(screen.getByRole("radiogroup", { name: "Cloud providers" })).toBeVisible();
     expect(ipc.invoke).toHaveBeenCalledWith("dismiss_pending_language", { id: held.id });
     expect(saved.speech_language).toBe("en");
     expect(onSelect).not.toHaveBeenCalled();
