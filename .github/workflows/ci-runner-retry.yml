@@ -2,7 +2,7 @@ name: CI runner retry
 
 # Started by CI's runner-capacity job when every failed job of a run never got
 # a GitHub-hosted runner. Waits for that run to finish, then re-runs its failed
-# jobs once.
+# jobs in place once. Never dispatch a new CI run or switch runner providers.
 
 on:
   workflow_dispatch:

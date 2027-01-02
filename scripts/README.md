@@ -25,19 +25,10 @@ not regenerate `CHANGELOG.md`; released sections are curated by hand on main.
 
 ### CI compute policy
 
-GitHub Actions is the workflow and release control plane. Standard CI and
-release builds run on GitHub-hosted standard runners: `windows-2022` for
-Windows x64 and `macos-15` for macOS. `ci.yml` calls the same repository's
-reusable `native-ci.yml`, which pins its own runner labels and timeouts;
-callers only switch lanes on or off and cannot inject a runner label, matrix,
-timeout, or checkout ref. The release workflow's one runner choice is
-`macos_intel_runner` (`macos-15` / `macos-15-intel`).
-
-Depot runners are limited to named exceptions: `rust-speech-cpu-checks`
-(`depot-ubuntu-24.04-8`) and the label-gated `return-probe-rows` /
-`stop-stage-rows` jobs (`depot-windows-2022-16`) in `native-ci.yml`, plus the
-manual-only `windows-heap-diag.yml`, whose fixed two-choice `runner` input
-(`windows-2022` / `depot-windows-2022-16`) is for crash isolation.
+Automatic CI and the Windows heap diagnostic use GitHub-hosted runners.
+Only an explicit manual CI release check can opt into Depot for ARM macOS.
+The manual release workflow builds on Depot by default. See
+[CI and releases](../docs/RELEASING.md) for runner choices and gate rules.
 
 - Regular PR CI omits Intel. Use the CI workflow's manual `include_intel`
   option for an on-demand compatibility build; every release still produces
@@ -49,12 +40,6 @@ manual-only `windows-heap-diag.yml`, whose fixed two-choice `runner` input
   trust gate verifies that SHA is an ancestor of `origin/main` before the
   Windows packaging job runs, so only reviewed commits on main can be packaged.
   Its single Windows job runs on GitHub-hosted `windows-2022`.
-
-Depot's managed runners were evaluated as an acceleration lane and rejected
-for routine use: warm GitHub CI achieves practical parity with the measured
-Depot pilots, and free standard runners are sufficient. Depot's own CI
-product was separately rejected because it is Linux-only. Only the exceptions
-listed above use Depot runners. See `plans/064-depot-runners-intel-legacy.md`.
 
 **Manual (local scripts):** the per-platform scripts below.
 

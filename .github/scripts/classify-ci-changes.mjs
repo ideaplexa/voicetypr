@@ -1,10 +1,15 @@
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const FAST_PATH_PREFIXES = ['.github/', 'docs/', 'plans/'];
 const MARKDOWN_DOCUMENTATION = /\.md$/i;
 const FRONTEND_ONLY_PREFIXES = ['apps/site/', 'public/', 'src/'];
 // Frontend files embedded directly by Rust tests (include_str!) must still run native checks.
-const NATIVE_EMBEDDED_FRONTEND_FILES = new Set(['src/components/AppShell.tsx']);
+const NATIVE_EMBEDDED_FRONTEND_FILES = new Set([
+  'src/components/AppShell.tsx',
+  'src/components/Sidebar.tsx',
+  'src/components/sections/models/cloudDelivery.json',
+]);
 const FRONTEND_ONLY_FILES = [
   'components.json',
   'index.html',
@@ -166,6 +171,25 @@ export function isFrontendOnlyPath(filePath) {
   );
 }
 
+// Release reuse is narrower than everyday CI. Only accept canonical Git paths
+// and known UI, copy and documentation formats. Never normalize an unsafe name.
+export function isReleaseFrontendPath(filePath) {
+  if (filePath === 'CHANGELOG.md' || filePath === 'README.md') return true;
+  if (!filePath.split('/').every((part) => /^[\w-][\w.-]*$/.test(part))) return false;
+  if (/(^|\/)(?:tsconfig|tauri\.|Cargo\.|[^/]+\.config\.|package(?:-lock)?\.json$)/i.test(filePath)) return false;
+  if (/^docs\/.+\.md$/.test(filePath)) return true;
+  if (!isFrontendOnlyPath(filePath) && !filePath.startsWith('docs/')) return false;
+  return (
+    /^src\/.+\.(?:tsx?|css)$/.test(filePath) ||
+    /^src\/locales\/.+\.json$/.test(filePath) ||
+    /^(?:src|public|docs)\/.+\.(?:png|jpe?g|svg|webp|gif|ico)$/.test(filePath)
+  );
+}
+
+export function isReleaseBranch(ref) {
+  return ref === 'refs/heads/main' || /^refs\/heads\/hotfix\/.+/.test(ref);
+}
+
 function isFrontendInput(filePath) {
   return (
     isFrontendOnlyPath(filePath) ||
@@ -303,7 +327,7 @@ function fullClassification(reason) {
   };
 }
 
-export function classifyChangedFiles(filePaths) {
+export function classifyChangedFiles(filePaths, { releasePush = false } = {}) {
   const changedFiles = filePaths.filter((filePath) => filePath.length > 0).map(normalizePath);
 
   if (changedFiles.length === 0) {
@@ -364,9 +388,11 @@ export function classifyChangedFiles(filePaths) {
     };
   }
 
+  // A documentation-only release candidate still needs a real frontend pass.
+  const frontendRequired = releasePush && changedFiles.every(isReleaseFrontendPath);
   return {
-    applicationRequired: false,
-    frontendRequired: false,
+    applicationRequired: frontendRequired,
+    frontendRequired,
     nativeRequired: false,
     rustSpeechCpuOnly: false,
     macosChecksRequired: false,
@@ -374,7 +400,7 @@ export function classifyChangedFiles(filePaths) {
     macosBundleRequired: false,
     windowsBundleRequired: false,
     windowsHaswellSdeRequired: false,
-    reason: 'Only workflow or documentation files changed.',
+    reason: frontendRequired ? 'Checking release documentation with the frontend.' : 'Only workflow or documentation files changed.',
   };
 }
 
@@ -388,7 +414,9 @@ function main() {
   const nullDelimited = process.argv.includes('--null');
   const input = fs.readFileSync(0, 'utf8');
   const filePaths = input.split(nullDelimited ? '\0' : /\r?\n/);
-  const result = classifyChangedFiles(filePaths);
+  const result = classifyChangedFiles(filePaths, {
+    releasePush: process.env.GITHUB_EVENT_NAME === 'push' && isReleaseBranch(process.env.GITHUB_REF),
+  });
 
   appendOutput('application_required', String(result.applicationRequired));
   appendOutput('frontend_required', String(result.frontendRequired));
@@ -402,6 +430,6 @@ function main() {
   console.log(result.reason);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }

@@ -1,5 +1,5 @@
 name: CI
-run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.use_depot_macos && 'CI (Depot macOS fallback)' || 'CI' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.use_depot_macos && 'CI (Depot macOS release check)' || 'CI' }}
 
 # A manual dispatch validates the selected ref; Intel is an explicit legacy lane.
 
@@ -21,7 +21,7 @@ on:
         default: false
         type: boolean
       use_depot_macos:
-        description: 'Use Depot macOS arm64 runners (depot-macos-26) instead of GitHub-hosted macos-15'
+        description: 'Release check only: use Depot macOS arm64 (depot-macos-26) instead of macos-15'
         required: false
         default: false
         type: boolean
@@ -286,20 +286,21 @@ jobs:
   # Runner capacity: name a job GitHub never started, and re-run it once
   # ===========================================
   runner-capacity:
-    needs: [changes, workflow, frontend, native]
+    needs: [changes, workflow, frontend-checks, frontend-tests, frontend, native, build-macos-intel]
     # Runs whenever native was due, whatever native's reported result: when a native
     # job is cancelled unacquired and the other passes, native is neither failure
     # nor cancelled. The script itself finds failed jobs and does nothing without one.
     if: >-
       ${{ always() &&
-      needs.workflow.result == 'success' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||
+      (needs.workflow.result == 'success' &&
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       (needs.changes.result != 'success' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') ||
       contains(github.event.pull_request.labels.*.name, 'return-probe') ||
       contains(github.event.pull_request.labels.*.name, 'stop-stage') ||
       github.head_ref == 'b9/own-parakeet-v3-pilot' ||
-      needs.changes.outputs.native_required != 'false') }}
+      needs.changes.outputs.native_required != 'false'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -315,7 +316,8 @@ jobs:
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RETRY_REF: ${{ github.base_ref || github.ref_name }}
+          # Always use the default branch's retry policy, even for older hotfix refs.
+          RETRY_REF: ${{ github.event.repository.default_branch }}
           USE_DEPOT_MACOS: ${{ github.event_name == 'workflow_dispatch' && inputs.use_depot_macos || 'false' }}
         run: node .github/scripts/runner-capacity.mjs summarize
 

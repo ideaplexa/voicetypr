@@ -70,14 +70,9 @@ test('cleanup deletes dumps before anything that could fail', () => {
   }
 });
 
-test('the runner is a fixed manual choice that routes and names every arm', () => {
-  const input = workflow.match(/^      runner:\n((?: {8}.*\n)+)/m)[1];
-  assert.match(input, /^ {8}type: choice$/m);
-  assert.match(input, /^ {8}required: false$/m);
-  assert.match(input, /^ {8}default: 'windows-2022'$/m);
-  assert.match(input, /^ {8}options: \['windows-2022', 'depot-windows-2022-16'\]$/m);
-  assert.match(workflow, /^ {4}runs-on: \$\{\{ inputs\.runner \}\}$/m);
-  assert.match(workflow, /^ {4}name: \$\{\{ matrix\.arm \}\} \(\$\{\{ inputs\.runner \}\}\)$/m);
+test('manual diagnostics stay on GitHub-hosted Windows', () => {
+  assert.match(workflow, /^ {4}runs-on: windows-2022$/m);
+  assert.doesNotMatch(workflow, /depot-|inputs\.runner/);
 });
 
 test('page heap fails without cdb instead of launching without it', () => {
@@ -111,13 +106,6 @@ test('a missing audio service is warned about, not fatal', () => {
   assert.match(body, /if \(\$missing\.Count -gt 0\) \{\s*Write-Host "::warning::/);
   assert.match(body, /foreach \(\$service in \$script:audioBefore\) \{\s*Set-Service -Name \$service\.Name/);
   assert.doesNotMatch(body, /(Set|Stop)-Service -Name \$name/);
-});
-
-test('the runner input only reaches the job name and runs-on', () => {
-  const uses = workflow.split('\n').filter((line) => line.includes('inputs.runner'));
-  assert.equal(uses.length, 2);
-  assert.match(uses[0], /^ {4}name: /);
-  assert.match(uses[1], /^ {4}runs-on: /);
 });
 
 test('the WebView2 download retries, but a bad signature fails closed without a retry', () => {
