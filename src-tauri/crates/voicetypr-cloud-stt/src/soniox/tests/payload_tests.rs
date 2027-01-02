@@ -1,4 +1,4 @@
-use super::super::transcribe::{build_create_payload, parse_soniox_token};
+use super::super::payload::{build_create_payload, parse_soniox_token};
 use crate::{SonioxContext, SonioxContextField};
 
 #[test]

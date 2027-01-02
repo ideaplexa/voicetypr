@@ -2,7 +2,7 @@ use super::super::base_url;
 use super::super::cleanup::*;
 use super::super::ownership::*;
 use super::super::storage::*;
-use super::super::transcribe::*;
+use super::super::{payload::build_create_payload, transcribe::*};
 use super::support::*;
 use crate::common;
 use std::path::Path;

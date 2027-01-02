@@ -4,6 +4,7 @@ use super::common::{self, AuthScheme};
 
 mod cleanup;
 mod ownership;
+mod payload;
 mod storage;
 mod transcribe;
 
