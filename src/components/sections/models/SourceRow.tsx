@@ -1,9 +1,8 @@
 import { Button } from "@/components/settings/SettingsButton";
 import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { Radio } from "@base-ui/react/radio";
-import { AudioLines, Info, X } from "lucide-react";
+import { AudioLines, X } from "lucide-react";
 import { Children, Fragment, type ComponentProps, type ReactNode } from "react";
 
 /**
@@ -61,13 +60,8 @@ export function SourceFacts({ children }: { children: ReactNode }) {
   );
 }
 
-const DELIVERY = {
-  Realtime: "Transcribes while you speak so words appear sooner.",
-  Batch: "Transcribes after you finish speaking.",
-} as const;
-
-/** Whether words are transcribed while you speak or afterwards, with what that means. */
-export function DeliveryFact({ delivery }: { delivery: keyof typeof DELIVERY }) {
+/** Whether words are transcribed while you speak or afterwards. */
+export function DeliveryFact({ delivery }: { delivery: "Realtime" | "Batch" }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
       {delivery === "Realtime" ? (
@@ -78,16 +72,6 @@ export function DeliveryFact({ delivery }: { delivery: keyof typeof DELIVERY }) 
       ) : (
         <span>Batch</span>
       )}
-      <Tooltip>
-        <TooltipTrigger
-          closeOnClick={false}
-          aria-label={`${delivery}: ${DELIVERY[delivery]}`}
-          className="inline-flex cursor-help rounded-full text-muted-foreground/70 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <Info className="size-3" aria-hidden />
-        </TooltipTrigger>
-        <TooltipContent>{DELIVERY[delivery]}</TooltipContent>
-      </Tooltip>
     </span>
   );
 }

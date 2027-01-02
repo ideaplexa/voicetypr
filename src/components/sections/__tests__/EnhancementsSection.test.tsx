@@ -610,6 +610,9 @@ describe("EnhancementsSection", () => {
     // rewritten are visible without opening anything.
     const moreOptions = screen.getByRole("button", { name: /More options/i });
     expect(moreOptions).toHaveAttribute("aria-expanded", "false");
+    expect(moreOptions).toHaveTextContent("Learned tone");
+    expect(moreOptions).not.toHaveTextContent(/AI apps/i);
+    expect(screen.queryByRole("switch", { name: "Dictation prefix for AI apps" })).not.toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Keep my words" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Use nearby text" })).toBeInTheDocument();
   });

@@ -50,6 +50,21 @@ describe("useRealtimeWords active source", () => {
     mocks.invoke.mockReset().mockResolvedValue(capabilities(true));
   });
 
+  it("stays loading until the first capability answer", async () => {
+    let resolveCapabilities!: (value: ActiveStreamCapabilities) => void;
+    mocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCapabilities = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useRealtimeWords("parakeet", "tdt"));
+    expect(result.current.isLoading).toBe(true);
+    await act(async () => resolveCapabilities(capabilities(true)));
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.streams).toBe(true);
+  });
+
   it("refreshes on remote selection and deselection without local model changes", async () => {
     const { result, unmount } = renderHook(() => useRealtimeWords("parakeet", "tdt"));
     await waitFor(() => expect(result.current.realtimeOn).toBe(true));
@@ -77,6 +92,28 @@ describe("useRealtimeWords active source", () => {
     sourceChanged();
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
     await act(async () => resolveLocal(capabilities(true)));
+    expect(result.current.streams).toBe(false);
+  });
+
+  it("clears the previous model's streaming state while the new source loads", async () => {
+    const { result, rerender } = renderHook(({ model }) => useRealtimeWords("parakeet", model), {
+      initialProps: { model: "tdt" },
+    });
+    await waitFor(() => expect(result.current.streams).toBe(true));
+    let resolveNext!: (value: ActiveStreamCapabilities) => void;
+    mocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveNext = resolve;
+        }),
+    );
+    rerender({ model: "other" });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+    expect(result.current.streams).toBe(false);
+    expect(result.current.realtimeOn).toBe(false);
+    expect(result.current.isLoading).toBe(true);
+    await act(async () => resolveNext(capabilities(false)));
+    expect(result.current.isLoading).toBe(false);
     expect(result.current.streams).toBe(false);
   });
 

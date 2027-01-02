@@ -26,7 +26,7 @@ const BADGES: Record<ActiveSourceStatus, string> = {
 
 /**
  * The header's first cell: what transcribes right now. It takes the whole top
- * row unless a Realtime words cell follows it.
+ * row unless a transcription timing cell follows it.
  */
 export function ActiveSourceCard({ status, name, facts, statusLine, tile }: ActiveSourceCardProps) {
   return (
