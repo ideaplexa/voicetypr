@@ -110,9 +110,14 @@ pub(super) async fn take_cross_live_final(
     live_job.engine = engine_name.clone();
     live_job.model = model_name;
     live_job.spoken_language = Some(language.clone());
+    let duration_path = path.to_path_buf();
+    let duration = tokio::task::spawn_blocking(move || wav_duration_ms(&duration_path))
+        .await
+        .ok()
+        .flatten();
     let mut result = TranscriptionResult::new(&live_job, text)
         .with_transcript_language(Some(language.clone()))
-        .with_audio_duration_ms(wav_duration_ms(path));
+        .with_audio_duration_ms(duration);
     result.timings.processing_duration_ms = Some(0);
     log::info!(
         "audio_route_live_final: engine={} language={} phrases={}",
@@ -139,7 +144,13 @@ pub(super) async fn pre_decode(
     if !plan.detect || plan.primary.engine == "tinyasr" {
         return PreDecode::Continue(job.clone());
     }
-    let Some(audio) = samples16k(path, whisper_pcm) else {
+    let path_owned = path.to_path_buf();
+    let capture = whisper_pcm.cloned();
+    let audio = tokio::task::spawn_blocking(move || samples16k(&path_owned, capture.as_ref()))
+        .await
+        .ok()
+        .flatten();
+    let Some(audio) = audio.map(Arc::new) else {
         return PreDecode::Continue(job.clone());
     };
     let Ok(dir) = crate::tinyasr::manager::root(app) else {
@@ -150,12 +161,18 @@ pub(super) async fn pre_decode(
     } else {
         plan.spoken.clone()
     };
-    let stretches = match crate::tinyasr::detect::detect_stretches(&dir, &audio, &spoken) {
-        Ok(Some(stretches)) if !stretches.is_empty() => stretches,
+    let lid_dir = dir.clone();
+    let lid_audio = audio.clone();
+    let stretches = match tokio::task::spawn_blocking(move || {
+        crate::tinyasr::detect::detect_stretches(&lid_dir, &lid_audio, &spoken)
+    })
+    .await
+    {
+        Ok(Ok(Some(stretches))) if !stretches.is_empty() => stretches,
         _ => return PreDecode::Continue(job.clone()),
     };
     let routed = route_stretches(plan, &stretches);
-    if needs_split(&routed) {
+    if job.task == crate::transcription::TranscriptionTask::Transcribe && needs_split(&routed) {
         return PreDecode::Done(
             decode_split(
                 app,
@@ -167,7 +184,7 @@ pub(super) async fn pre_decode(
                 config,
                 plan,
                 &routed,
-                &audio,
+                audio.as_slice(),
             )
             .await,
         );
@@ -222,26 +239,36 @@ async fn decode_split(
         } else {
             engine.clone()
         };
+        let spoken_language = if use_tinyasr {
+            Some(stretch.language.clone())
+        } else {
+            plan.hint_for(&stretch.language)
+                .or_else(|| job.spoken_language.clone())
+        };
         let sub_job = TranscriptionJob {
             source: job.source,
             engine: active.engine_name().to_string(),
             model: active.model_name().to_string(),
-            spoken_language: Some(stretch.language.clone()),
+            spoken_language,
             task: job.task,
         };
-        let Ok(temp) = write_temp_wav(&audio[start..end]) else {
-            return fallback_primary(
-                app,
-                engine,
-                job,
-                path,
-                whisper_pcm,
-                generation,
-                config,
-                hint.as_deref(),
-                plan,
-            )
-            .await;
+        let slice = audio[start..end].to_vec();
+        let temp = match tokio::task::spawn_blocking(move || write_temp_wav(&slice)).await {
+            Ok(Ok(temp)) => temp,
+            _ => {
+                return fallback_primary(
+                    app,
+                    engine,
+                    job,
+                    path,
+                    whisper_pcm,
+                    generation,
+                    config,
+                    hint.as_deref(),
+                    plan,
+                )
+                .await;
+            }
         };
         let audio_input = TranscriptionAudio::desktop(temp.path().to_owned(), None);
         let Ok(request) = build_desktop_transcription_request(

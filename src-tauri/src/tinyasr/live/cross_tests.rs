@@ -156,10 +156,14 @@ struct ParakeetSession {
     words: Vec<String>,
     partial: Option<mpsc::Sender<ParakeetChunk>>,
     cancelled: Arc<AtomicBool>,
+    fail_push: Arc<AtomicBool>,
 }
 
 impl ParakeetStream for ParakeetSession {
     fn push(&mut self, samples: &[f32]) -> Result<(), &'static str> {
+        if self.fail_push.load(Ordering::SeqCst) {
+            return Err("Parakeet stream failed");
+        }
         self.heard += samples.len();
         let want = self.heard / (RATE / 2);
         if want > self.emitted {
@@ -167,15 +171,15 @@ impl ParakeetStream for ParakeetSession {
             self.words.push(format!("{}-{want}", self.language));
             let text = self.words.join(" ");
             if let Some(tx) = &self.partial {
-                let _ = tx.send(ParakeetChunk {
-                    text,
-                    is_confirmed: true,
-                });
+                let _ = tx.send(ParakeetChunk::Committed(text));
             }
         }
         Ok(())
     }
     fn finish(&mut self) -> Result<String, &'static str> {
+        if self.fail_push.load(Ordering::SeqCst) {
+            return Err("Parakeet stream failed");
+        }
         self.words.push(format!("{}-end", self.language));
         Ok(self.words.join(" "))
     }
@@ -187,6 +191,7 @@ impl ParakeetStream for ParakeetSession {
 struct ScriptedParakeet {
     opened: Arc<Mutex<Vec<String>>>,
     fail_open: Arc<AtomicBool>,
+    fail_push: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -208,6 +213,7 @@ impl ParakeetStreams for ScriptedParakeet {
                 words: Vec::new(),
                 partial: Some(tx),
                 cancelled: self.cancelled.clone(),
+                fail_push: self.fail_push.clone(),
             }),
             rx,
         ))
@@ -222,11 +228,16 @@ struct Harness {
     tiny_opened: Arc<Mutex<Vec<String>>>,
     languages: Arc<Mutex<Vec<String>>>,
     parakeet_fail: Arc<AtomicBool>,
+    parakeet_push_fail: Arc<AtomicBool>,
     tiny_fail: Arc<AtomicBool>,
 }
 
 impl Harness {
     fn start() -> Self {
+        Self::start_with(Arc::new(AtomicBool::new(false)))
+    }
+
+    fn start_with(revoked: Arc<AtomicBool>) -> Self {
         let plan = plan_for_take(
             "parakeet",
             "parakeet-ultra",
@@ -250,8 +261,8 @@ impl Harness {
             languages_out.lock().unwrap().push(code.to_owned());
         });
         let parakeet_fail = Arc::new(AtomicBool::new(false));
+        let parakeet_push_fail = Arc::new(AtomicBool::new(false));
         let tiny_fail = Arc::new(AtomicBool::new(false));
-        let revoked = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(AtomicBool::new(false));
         let tiny = ScriptedTiny {
             opened: tiny_opened.clone(),
@@ -261,6 +272,7 @@ impl Harness {
         let parakeet = ScriptedParakeet {
             opened: parakeet_opened.clone(),
             fail_open: parakeet_fail.clone(),
+            fail_push: parakeet_push_fail.clone(),
             cancelled: cancelled.clone(),
         };
         let sink = super::cross::open_cross(
@@ -284,6 +296,7 @@ impl Harness {
             tiny_opened,
             languages,
             parakeet_fail,
+            parakeet_push_fail,
             tiny_fail,
         }
     }
@@ -408,6 +421,66 @@ async fn a_primary_load_failure_leaves_the_take_to_the_full_primary_decode() {
     wait_until(|| take.closed());
     take.sink.finalize(0);
     assert_eq!(take.result().await, None);
+}
+
+#[tokio::test]
+async fn a_parakeet_push_failure_never_poisons_the_shared_tinyasr_unload_token() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let mut failed = Harness::start_with(revoked.clone());
+    failed.parakeet_push_fail.store(true, Ordering::SeqCst);
+    failed.speak_signed(1_200, true);
+    wait_until(|| failed.closed());
+    failed.sink.finalize(0);
+    assert_eq!(failed.result().await, None);
+    assert!(
+        !revoked.load(Ordering::SeqCst),
+        "a Parakeet failure must not poison the global TinyASR unload token"
+    );
+
+    let mut next = Harness::start_with(revoked.clone());
+    next.speak_signed(1_200, true);
+    next.caught_up();
+    wait_until(|| next.parakeet_opened.lock().unwrap().as_slice() == ["en"]);
+    next.stop();
+    let result = next.result().await.expect("second take still succeeds");
+    assert!(result.text.starts_with("en-"), "{}", result.text);
+    assert!(!revoked.load(Ordering::SeqCst));
+}
+
+#[test]
+fn macos_tail_only_partials_survive_confirmed_text_and_cumulative_partials_work() {
+    let mut committed = String::new();
+    let mut transcript = super::transcript::Transcript::default();
+
+    let confirmed =
+        super::cross::apply_chunk(&mut committed, ParakeetChunk::Committed("Hello".into()))
+            .expect("confirmed text");
+    transcript.apply(vec![confirmed]);
+    assert_eq!(transcript.committed, "Hello");
+
+    let tail = super::cross::apply_chunk(
+        &mut committed,
+        ParakeetChunk::TentativeTail(" world".into()),
+    )
+    .expect("tentative tail");
+    transcript.apply(vec![tail]);
+    assert_eq!(transcript.committed, "Hello");
+    assert_eq!(transcript.tentative, " world");
+
+    let cumulative = super::cross::apply_chunk(
+        &mut committed,
+        ParakeetChunk::TentativeCumulative("Hello there".into()),
+    )
+    .expect("cumulative tentative");
+    transcript.apply(vec![cumulative]);
+    assert_eq!(transcript.committed, "Hello");
+    assert_eq!(transcript.tentative, " there");
+
+    let clear =
+        super::cross::apply_chunk(&mut committed, ParakeetChunk::TentativeTail(String::new()))
+            .expect("empty tail");
+    transcript.apply(vec![clear]);
+    assert_eq!(transcript.tentative, "");
 }
 
 #[tokio::test]

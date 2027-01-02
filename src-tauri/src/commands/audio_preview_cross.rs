@@ -143,7 +143,11 @@ impl ParakeetStreams for ParakeetStreamsAdapter {
         let model = self.model.clone();
         let stream_engine = self.stream_engine;
         let generation = self.generation;
-        let language = language.to_owned();
+        let language = if stream_engine.accepts_language_hint() {
+            Some(language.to_owned())
+        } else {
+            None
+        };
         let handle = tauri::async_runtime::block_on(async move {
             let manager = app.state::<ParakeetManager>();
             manager
@@ -155,7 +159,7 @@ impl ParakeetStreams for ParakeetStreamsAdapter {
                     crate::parakeet::manager::ParakeetStreamRequest {
                         app: app.clone(),
                         model_name: &model,
-                        language: Some(language),
+                        language,
                         sample_rate: 16_000,
                         channels: 1,
                         engine: stream_engine,
@@ -165,10 +169,12 @@ impl ParakeetStreams for ParakeetStreamsAdapter {
                     },
                     Some(generation),
                     move |partial| {
-                        let _ = tx.send(ParakeetChunk {
-                            text: partial.text,
-                            is_confirmed: partial.is_confirmed,
-                        });
+                        let chunk = if partial.is_confirmed {
+                            ParakeetChunk::Committed(partial.text)
+                        } else {
+                            ParakeetChunk::TentativeTail(partial.text)
+                        };
+                        let _ = tx.send(chunk);
                     },
                 )
                 .await
@@ -254,8 +260,10 @@ impl ParakeetStreams for ParakeetStreamsAdapter {
         Ok((
             Box::new(OnnxStream {
                 engine: Box::new(engine),
-                audio: Vec::new(),
-                decoded: 0,
+                planner: crate::parakeet::live_preview::StreamPlanner::new(),
+                full: Vec::new(),
+                shown_committed: String::new(),
+                shown_tentative: String::new(),
                 partial: Some(tx),
                 stopped: false,
             }),
@@ -264,51 +272,141 @@ impl ParakeetStreams for ParakeetStreamsAdapter {
     }
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 struct OnnxStream {
     engine: Box<dyn crate::parakeet::live_preview::PreviewEngine>,
-    audio: Vec<f32>,
-    decoded: usize,
+    planner: crate::parakeet::live_preview::StreamPlanner,
+    full: Vec<f32>,
+    shown_committed: String,
+    shown_tentative: String,
     partial: Option<std::sync::mpsc::Sender<ParakeetChunk>>,
     stopped: bool,
 }
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+impl OnnxStream {
+    fn emit(&mut self, partial: crate::parakeet::live_preview::StreamPartial) {
+        let Some(sender) = &self.partial else {
+            return;
+        };
+        if partial.committed != self.shown_committed {
+            self.shown_committed = partial.committed.clone();
+            self.shown_tentative.clear();
+            let _ = sender.send(ParakeetChunk::Committed(partial.committed));
+        }
+        if partial.tentative != self.shown_tentative {
+            self.shown_tentative = partial.tentative.clone();
+            let _ = sender.send(ParakeetChunk::TentativeTail(partial.tentative));
+        }
+    }
+}
+
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
 impl ParakeetStream for OnnxStream {
     fn push(&mut self, samples: &[f32]) -> Result<(), &'static str> {
-        self.audio.extend_from_slice(samples);
-        if self.audio.len().saturating_sub(self.decoded) < 16_000 {
+        self.full.extend_from_slice(samples);
+        self.planner.push(samples);
+        if self.stopped || !self.planner.due() {
             return Ok(());
         }
-        self.decoded = self.audio.len();
+        let started = std::time::Instant::now();
         let stopped = self.stopped;
-        if let Some(output) = crate::parakeet::live_preview::PreviewEngine::decode(
-            &mut *self.engine,
-            &self.audio,
-            &|| stopped,
-        ) {
-            if let Some(partial) = &self.partial {
-                let _ = partial.send(ParakeetChunk {
-                    text: output.text,
-                    is_confirmed: false,
-                });
+        let output = {
+            let window = self.planner.window();
+            crate::parakeet::live_preview::PreviewEngine::decode(&mut *self.engine, window, &|| {
+                stopped
+            })
+        };
+        match output {
+            Some(output) => {
+                self.planner.rest_after(started.elapsed());
+                if let Some(partial) = self.planner.apply(&output) {
+                    self.emit(partial);
+                }
             }
+            None => self.planner.skipped(),
         }
         Ok(())
     }
 
     fn finish(&mut self) -> Result<String, &'static str> {
+        if self.stopped {
+            return Err("Parakeet preview unavailable");
+        }
         let stopped = self.stopped;
-        crate::parakeet::live_preview::PreviewEngine::decode(
-            &mut *self.engine,
-            &self.audio,
-            &|| stopped,
-        )
+        crate::parakeet::live_preview::PreviewEngine::decode(&mut *self.engine, &self.full, &|| {
+            stopped
+        })
         .map(|output| output.text)
         .ok_or("Parakeet preview unavailable")
     }
 
     fn cancel(&mut self) {
         self.stopped = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+
+    struct ScriptedPreview {
+        calls: Arc<AtomicUsize>,
+        max_window: Arc<AtomicUsize>,
+    }
+
+    impl crate::parakeet::live_preview::PreviewEngine for ScriptedPreview {
+        fn decode(
+            &mut self,
+            samples: &[f32],
+            _stopped: &(dyn Fn() -> bool + Sync),
+        ) -> Option<crate::parakeet::onnx::slot::Output> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.max_window.fetch_max(samples.len(), Ordering::SeqCst);
+            Some(crate::parakeet::onnx::slot::Output {
+                text: "hello".into(),
+                words: vec![crate::parakeet::onnx::slot::Word {
+                    text: "hello".into(),
+                    start: 0.0,
+                    end: 0.5,
+                }],
+            })
+        }
+    }
+
+    #[test]
+    fn onnx_cross_stream_keeps_windows_bounded_and_advances_commits() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let max_window = Arc::new(AtomicUsize::new(0));
+        let mut stream = OnnxStream {
+            engine: Box::new(ScriptedPreview {
+                calls: calls.clone(),
+                max_window: max_window.clone(),
+            }),
+            planner: crate::parakeet::live_preview::StreamPlanner::new(),
+            full: Vec::new(),
+            shown_committed: String::new(),
+            shown_tentative: String::new(),
+            partial: Some(tx),
+            stopped: false,
+        };
+        let frame = vec![0.1f32; 16_000];
+        for _ in 0..40 {
+            stream.push(&frame).unwrap();
+        }
+        let chunks: Vec<ParakeetChunk> = rx.try_iter().collect();
+        assert!(
+            chunks.iter().any(
+                |chunk| matches!(chunk, ParakeetChunk::Committed(text) if text.contains("hello"))
+            ),
+            "{chunks:?}"
+        );
+        assert!(max_window.load(Ordering::SeqCst) <= 15 * 16_000);
+        assert!(calls.load(Ordering::SeqCst) <= 45);
+        assert_eq!(stream.finish().unwrap(), "hello");
     }
 }

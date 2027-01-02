@@ -17,11 +17,19 @@ use crate::tinyasr::engine::LanguageLock;
 use super::packs::{Decoder, Recognizer, SharedLid, Stream};
 use super::{open_with, Emit, Finals, LanguageEmit, LiveSink};
 
-/// One partial emitted by a Parakeet stream.
+/// One partial emitted by a Parakeet stream, normalized at the adapter
+/// boundary so the cross decoder never guesses a platform's shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ParakeetChunk {
-    pub text: String,
-    pub is_confirmed: bool,
+pub(crate) enum ParakeetChunk {
+    /// Full committed prefix; only ever grows.
+    Committed(String),
+    /// Tentative text after the committed prefix (macOS sidecar and planner).
+    TentativeTail(String),
+    /// Full tentative text including the committed prefix. Adapters normalize
+    /// cumulative streams to tails before they reach the cross decoder; kept
+    /// for the normalizer's regression test.
+    #[cfg(test)]
+    TentativeCumulative(String),
 }
 
 /// A Parakeet streaming session behind the same push/finish shape as a
@@ -92,7 +100,11 @@ struct ParakeetDecoder {
     handle: Box<dyn ParakeetStream>,
     partials: Receiver<ParakeetChunk>,
     committed: String,
+    /// Shared TinyASR unload token: read-only, never written here.
     revoked: Arc<AtomicBool>,
+    /// This decoder's own failure token, so a Parakeet error never poisons
+    /// every later TinyASR live session.
+    failed: Arc<AtomicBool>,
     finished: bool,
 }
 
@@ -107,6 +119,7 @@ impl ParakeetDecoder {
             partials,
             committed: String::new(),
             revoked,
+            failed: Arc::new(AtomicBool::new(false)),
             finished: false,
         }
     }
@@ -124,11 +137,11 @@ impl ParakeetDecoder {
 
 impl Decoder for ParakeetDecoder {
     fn push(&mut self, audio: &[f32]) -> Vec<Event> {
-        if self.revoked.load(Ordering::SeqCst) {
+        if self.revoked() {
             return Vec::new();
         }
         if self.handle.push(audio).is_err() {
-            self.revoked.store(true, Ordering::SeqCst);
+            self.failed.store(true, Ordering::SeqCst);
             return Vec::new();
         }
         self.drain()
@@ -143,13 +156,13 @@ impl Decoder for ParakeetDecoder {
         let mut events = self.drain();
         match result {
             Ok(text) => events.extend(finish_events(&mut self.committed, &text)),
-            Err(_) => self.revoked.store(true, Ordering::SeqCst),
+            Err(_) => self.failed.store(true, Ordering::SeqCst),
         }
         events
     }
 
     fn revoked(&self) -> bool {
-        self.revoked.load(Ordering::SeqCst)
+        self.failed.load(Ordering::SeqCst) || self.revoked.load(Ordering::SeqCst)
     }
 
     fn revocation(&self) -> Arc<AtomicBool> {
@@ -165,22 +178,40 @@ impl Drop for ParakeetDecoder {
     }
 }
 
-fn apply_chunk(committed: &mut String, chunk: ParakeetChunk) -> Option<Event> {
-    let text = chunk.text.trim();
-    if chunk.is_confirmed {
-        return commit_event(committed, text);
+pub(super) fn apply_chunk(committed: &mut String, chunk: ParakeetChunk) -> Option<Event> {
+    match chunk {
+        ParakeetChunk::Committed(text) => commit_event(committed, text.trim()),
+        ParakeetChunk::TentativeTail(tail) => Some(tail_event(&tail)),
+        #[cfg(test)]
+        ParakeetChunk::TentativeCumulative(text) => {
+            let text = text.trim();
+            let tail = if committed.is_empty() {
+                text
+            } else {
+                text.strip_prefix(committed.trim()).unwrap_or("")
+            };
+            Some(tail_event(tail))
+        }
     }
-    let tail = if committed.is_empty() {
-        text
-    } else {
-        text.strip_prefix(committed.trim())
-            .unwrap_or("")
-            .trim_start()
-    };
-    Some(Event::Partial {
-        open: tail_words(tail),
+}
+
+fn tail_event(tail: &str) -> Event {
+    let tail = tail.trim_end();
+    if tail.trim().is_empty() {
+        return Event::Partial {
+            open: Vec::new(),
+            tail: Vec::new(),
+        };
+    }
+    Event::Partial {
+        open: vec![Word {
+            text: tail.trim_start().to_owned(),
+            start: 0.0,
+            end: 0.0,
+            join: !tail.starts_with(char::is_whitespace),
+        }],
         tail: Vec::new(),
-    })
+    }
 }
 
 fn commit_event(committed: &mut String, next: &str) -> Option<Event> {
@@ -214,19 +245,6 @@ fn finish_events(committed: &mut String, text: &str) -> Vec<Event> {
     }
     events.push(Event::Replace(words(text)));
     events
-}
-
-fn tail_words(tail: &str) -> Vec<Word> {
-    if tail.is_empty() {
-        Vec::new()
-    } else {
-        vec![Word {
-            text: tail.to_owned(),
-            start: 0.0,
-            end: 0.0,
-            join: false,
-        }]
-    }
 }
 
 fn words(text: &str) -> Vec<Word> {
