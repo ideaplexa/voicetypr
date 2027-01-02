@@ -5,19 +5,22 @@
 - `ci.yml` runs change classification and workflow lint in parallel. Frontend
   starts after classification. Native CI starts after classification and
   workflow validation, alongside frontend. Draft PRs skip native CI.
-- `native-ci.yml` runs six independent release-lane jobs on GitHub-hosted
-  runners (`macos-15` and `windows-2022`). macOS has a workspace test and
-  Clippy job (`macos-checks`), a parallel headless RC regression job
-  (`macos-rc`, enabled by the same `run_macos_checks` input), and a release
-  build and packaging job (`macos-bundle`). Windows has a workspace test and
-  Clippy job (`windows-checks`), a release build and packaging job
-  (`windows-bundle`), and the Haswell SDE transcription smoke
-  (`windows-haswell-sde`). The two Ubuntu gates `build-macos` and
-  `build-windows` require every job on their platform to succeed; `build-macos`
-  requires both `macos-checks` and `macos-rc` when macOS checks are enabled.
-  A missing runner skips its gate so the original failure remains visible to
-  runner-capacity. Labelled return and stop-stage probes download the Windows
-  preview after the Windows gate passes.
+- PRs, pushes, schedules and automatic retries use GitHub-hosted runners only,
+  including the Rust speech and labelled Windows probes. For an explicit
+  release check, dispatch `ci.yml` in `ideaplexa/voicetypr` with
+  `use_depot_macos=true` to select `depot-macos-26` for the ARM Mac lanes.
+  This defaults off and cannot be selected by a PR, including a fork PR.
+  The manual Intel CI lane stays on `macos-15-intel`.
+- `native-ci.yml` runs checks, parallel headless RC regressions and bundles on
+  `macos-15` and `windows-2022`, plus Haswell SDE on Windows. The Ubuntu
+  `build-macos` and `build-windows` gates require all enabled lanes on their
+  platform to succeed. Labelled probes download the gated Windows preview.
+- PRs compare from the merge base and scope native checks by platform.
+  Pushes compare the previous tip to the new SHA. Frontend-only pushes skip
+  native CI. Native changes on `main` keep the full suite to save Rust caches
+  and record non-PR release evidence. Nightly and manual CI also run in full.
+  Allowlisted docs-only pushes to `main` or `hotfix/*` run frontend checks
+  so a release can use their result.
 - The macOS Whisper fixture and Windows ORT fixture reuse the same job's
   Cargo-reported workspace test binaries. `macos-checks` compiles the test
   harnesses once with `cargo test --no-run`, then executes them, and writes the
@@ -27,22 +30,12 @@
   retry. Windows runs unit and integration executables through `run-tests.ps1`,
   which embeds the Common Controls manifest in temporary copies. The separate
   `windows-check.yml` workflow remains available for faster Windows feedback.
-- Runner capacity: GitHub cancels a hosted job it cannot give a runner within
-  about 15 minutes ("not acquired by Runner", no steps). After every run whose
-  native jobs were due, CI's `runner-capacity` job names each failed job in the
-  run summary as runner capacity or a real failure. It does not go by the
-  native job's result: with one native job cancelled unacquired and another
-  passed, GitHub reports that result as neither failure nor cancelled. Its step
-  never fails the run. If every failure was runner capacity on a same-repository
-  run (fork PRs have read-only tokens and are re-run manually by a maintainer),
-  it dispatches `ci-runner-retry.yml`, which waits for the run to finish and
-  either dispatches one fresh `ci.yml` fallback run on `depot-macos-26` (when a
-  main GitHub `macos-15` lane starved and the branch tip still matches; fallback
-  runs never auto-retry a second time) or re-runs the failed jobs in place once
-  (for non-macOS misses, scoped `rust-speech-cpu-macos` PR lanes, or un-rebased
-  PR branches). A second miss is left for a person. GitHub dispatches only
-  workflows the default branch has, so `ci-runner-retry.yml` must also exist on
-  `main`; the dispatched run uses the copy on the run's branch.
+- If every failure is a hosted job that never acquired a runner (no steps,
+  no runner and a GitHub capacity annotation), `runner-capacity` requests
+  `ci-runner-retry.yml` on the default branch. It rechecks the completed run
+  and retries only failed jobs in place once. Superseded runs, real failures,
+  paid runs and second misses get no automatic retry. Fork PR tokens are
+  read-only, so a maintainer must retry those manually.
 - Rust caches are saved on `main`, `release/**` and `b9/batch`. PR jobs can
   restore dependencies without filling the cache with per-PR builds. To stay
   within GitHub Actions' repository cache budget, `macos-checks` and `macos-rc`
@@ -71,22 +64,25 @@
 - `release.yml` (manual dispatch): `channel` stable|beta, `release_type`
   current|patch|minor|major, `beta_number`, `dry_run`, `macos_intel_runner`,
   `notes` (optional updater highlights).
-  - Every dispatch, including `dry_run`, requires one completed successful
-    `ci.yml` run with successful jobs `changes`, `workflow`, `frontend`,
-    `native / build-macos`, and `native / build-windows`. The gate first looks
-    for that run on the exact dispatched commit, ignoring pull-request runs.
-    If none exists, it also accepts a successful push or manual-dispatch CI run
-    on a different commit whose root tree exactly matches the dispatched
-    commit's tree (the gate reads the run commit back and compares the tree
-    again). A workflow success with skipped application or native jobs is not
-    enough. The gate uses the default `GITHUB_TOKEN` with `actions: read` and
-    `contents: read`; there is no override. `native-ci.yml` supplies the two
-    native gates; `windows-check.yml` is optional and does not replace the
-    full Windows installer lane. CI runs on pushes to main, `hotfix/**` and
-    `release/**` and on pull requests into them; dispatch CI manually for any
-    other branch and wait for all required jobs to succeed before dispatching
-    release. If the tree changes, rerun CI; a new commit with the same tree
-    can use the matching-tree fallback, while exact-SHA CI remains the direct path.
+  - Every dispatch, including a dry run, first looks for a successful non-PR
+    `ci.yml` run on the exact SHA with five completed, successful jobs —
+    `changes`, `workflow`, `frontend`, `native / build-macos` and
+    `native / build-windows`. A full push or manual run on another commit
+    also qualifies if its root tree matches and GitHub confirms the tree.
+  - Only on `main` or `hotfix/*`, the gate can instead pair a successful
+    exact-SHA run passing the first three jobs with the nearest full pass
+    among the previous 25 first-parent commits. Both runs must be non-PR
+    runs on that branch. The entire Git diff must contain only regular,
+    non-executable additions or edits to UI TypeScript/CSS or locale JSON in
+    `src/`, Markdown in `docs/`, images in `src/`, `public/` or `docs/`,
+    or root `README.md` and `CHANGELOG.md`. Rust-embedded files, build inputs,
+    workflow changes, renames, deletions, unknown paths and shallow or missing
+    history disqualify reuse. See `isReleaseFrontendPath` for the exact list.
+  - If evidence is insufficient, dispatch full CI on the exact commit and
+    wait for it to pass. There is no override. All release builds still use
+    the dispatched SHA, with fresh installers and unchanged signing and
+    notarization steps. The manual release workflow uses Depot for Mac and
+    Windows builds by default.
   - Stable pushes the version bump and tag to the dispatched branch (`main` or
     `hotfix/*`); beta pushes only the tag, leaving the branch unchanged.
   - The release is created as a **draft**; publishing is a separate,
@@ -136,8 +132,9 @@
     mapped through tauri-plugin-dialog to the cancel caption, never install.
   - Both macOS DMGs are separately notarized, stapled and Gatekeeper-checked before upload, including in dry runs.
   - Intel macOS is a cross-compile pilot: `macos_intel_runner` defaults to
-    `macos-15` (Apple Silicon cross-compiling `x86_64-apple-darwin`) and keeps
-    `macos-15-intel` as the one-click native fallback. The cross lane rejects
+    `depot-macos-26` (Apple Silicon cross-compiling `x86_64-apple-darwin`).
+    Alternatives are `macos-15` for cross-compiling and `macos-15-intel`
+    for native builds. The cross lane rejects
     non-thin-`x86_64` Mach-O output, Homebrew/Cellar dynamic references,
     deployment targets other than macOS 14.0, AVX-512 code above baseline, and
     missing hardened-runtime/microphone signing before DMG notarization. A

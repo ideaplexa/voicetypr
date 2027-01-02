@@ -37,11 +37,11 @@ test('reusable native workflow exposes boolean lane inputs with safe defaults', 
 });
 
 const MACOS_ARM64_RUNNER =
-  "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}";
+  "${{ github.event_name == 'workflow_dispatch' && github.repository == 'ideaplexa/voicetypr' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}";
 const MACOS_CHECKS_CACHE_KEY =
-  "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-arm64-checks' || 'macos-arm64-checks' }}";
+  "${{ github.event_name == 'workflow_dispatch' && github.repository == 'ideaplexa/voicetypr' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-arm64-checks' || 'macos-arm64-checks' }}";
 const MACOS_ISOLATED_CACHE_KEY =
-  "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}";
+  "${{ github.event_name == 'workflow_dispatch' && github.repository == 'ideaplexa/voicetypr' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}";
 
 test('release gates depend on enabled lanes and propagate only their success', () => {
   for (const [platform, runner, lanes] of [
@@ -66,7 +66,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
     ],
   ]) {
     const gate = job(`build-${platform}`);
-    assert.ok(release.includes(`"native / build-${platform}"`));
+    assert.ok(read('./release-ci-gate.mjs').includes(`'native / build-${platform}'`));
     assert.ok(gate.includes(`needs: [${lanes.map(([lane]) => lane).join(', ')}]`));
     assert.match(gate, /runs-on: ubuntu-latest/);
     assert.doesNotMatch(gate, /^    name:|continue-on-error:/m);
@@ -115,7 +115,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
   );
 
   assert.match(job('return-probe-rows'), /needs: build-windows[\s\S]*name: ci-windows-x64-preview/);
-  assert.ok(job('return-probe-rows').includes('runs-on: depot-windows-2022-16'));
+  assert.ok(job('return-probe-rows').includes('runs-on: windows-2022'));
   assert.match(job('windows-bundle'), /name: ci-windows-x64-preview[\s\S]*name: ci-windows-x64-nsis/);
   assert.match(job('macos-bundle'), /name: ci-macos-aarch64-preview/);
 });
@@ -267,7 +267,7 @@ test('Windows builds, tests and lints the Cohere CPU worker with MSVC', () => {
 
 test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
   for (const [name, runner, timeout] of [
-    ['rust-speech-cpu-checks', 'depot-ubuntu-24.04-8', '15'],
+    ['rust-speech-cpu-checks', 'ubuntu-latest', '15'],
     ['rust-speech-cpu-macos', 'macos-15', '20'],
   ]) {
     const lane = job(name);
@@ -421,11 +421,11 @@ test('ci.yml exposes conservative classifier outputs and keeps frontend full-sui
   assert.ok(job('build-macos-intel', ci).includes('runs-on: macos-15-intel'));
   assert.match(
     ci,
-    /run-name: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.use_depot_macos && 'CI \(Depot macOS fallback\)' \|\| 'CI' \}\}/,
+    /run-name: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.use_depot_macos && 'CI \(Depot macOS release check\)' \|\| 'CI' \}\}/,
   );
   assert.match(
     ci,
-    /use_depot_macos:\n\s+description: 'Use Depot macOS arm64 runners \(depot-macos-26\) instead of GitHub-hosted macos-15'\n\s+required: false\n\s+default: false\n\s+type: boolean/,
+    /use_depot_macos:\n\s+description: 'Release check only: use Depot macOS arm64 \(depot-macos-26\) instead of macos-15'\n\s+required: false\n\s+default: false\n\s+type: boolean/,
   );
   assert.ok(
     job('runner-capacity', ci).includes(
@@ -464,7 +464,7 @@ test('stop-stage label admits the Windows bundle and runs its preview with app-l
   assert.ok(job('runner-capacity', ci).includes(label));
   const rows = job('stop-stage-rows');
   assert.ok(rows.includes(label));
-  assert.match(rows, /needs: build-windows[\s\S]*runs-on: depot-windows-2022-16/);
+  assert.match(rows, /needs: build-windows[\s\S]*runs-on: windows-2022/);
   assert.match(job('windows-bundle'), /name: stop-stage-runtime\s+path: src-tauri\/windows\/resources\/vcredist\/\*\.dll/);
   for (const artifact of ['ci-windows-x64-preview', 'stop-stage-runtime']) {
     assert.ok(rows.includes(`name: ${artifact}\n          path: \${{ runner.temp }}/stop-stage-app`));
@@ -521,4 +521,29 @@ test('pinned Windows CI downloads retry transfers but fail closed on a hash mism
       `${file} deletes the unverified file and throws`,
     );
   }
+});
+
+test('automatic CI uses only standard GitHub runners and main still saves native caches', () => {
+  for (const workflow of [ci, native, read('../workflows/ci-runner-retry.yml')]) {
+    const runners = [...workflow.matchAll(/^    runs-on: (.+)$/gm)].map((match) => match[1]);
+    assert.ok(runners.length);
+    for (const runner of runners) {
+      assert.ok(['ubuntu-latest', 'windows-2022', 'macos-15', 'macos-15-intel', MACOS_ARM64_RUNNER].includes(runner), runner);
+    }
+  }
+  for (const lane of ['macos-checks', 'macos-bundle', 'windows-checks', 'windows-bundle']) {
+    assert.ok(job(lane).includes("save-if: ${{ github.ref == 'refs/heads/main'"), lane);
+  }
+  const changes = job('changes', ci);
+  assert.ok(changes.includes('github.event.pull_request.base.sha || github.event.before'));
+  assert.ok(changes.includes('diff_range=("$BASE_SHA" "$HEAD_SHA")'));
+  assert.ok(changes.includes('diff_range=("$BASE_SHA...$HEAD_SHA")'));
+  assert.ok(changes.includes('git diff --no-renames --name-only -z'));
+});
+
+test('capacity recovery also sees failed frontend jobs when native was skipped', () => {
+  const capacity = job('runner-capacity', ci);
+  assert.ok(capacity.includes('needs: [changes, workflow, frontend-checks, frontend-tests, frontend, native, build-macos-intel]'));
+  assert.ok(capacity.includes("contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')"));
+  assert.ok(capacity.includes('RETRY_REF: ${{ github.event.repository.default_branch }}'));
 });

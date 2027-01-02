@@ -20,7 +20,10 @@ it('generates release notes against the dispatched base commit before the tag ex
   assert.match(workflow, /base_sha: \$\{\{ steps\.base\.outputs\.sha \}\}/);
   const gate = workflow.split('  ci-gate:\n')[1]?.split('\n  prepare:\n')[0];
   assert.ok(gate);
-  assert.match(gate, /sha="\$GITHUB_SHA"\n\s+echo "sha=\$sha" >> "\$GITHUB_OUTPUT"/);
+  assert.match(gate, /ref: \$\{\{ github\.sha \}\}\n\s+fetch-depth: 0\n\s+persist-credentials: false/);
+  assert.match(gate, /node \.github\/scripts\/release-ci-gate\.mjs\n\s+echo "sha=\$GITHUB_SHA" >> "\$GITHUB_OUTPUT"/);
+  assert.doesNotMatch(gate, /continue-on-error|if:|: write/);
+  assert.match(workflow, /prepare:\n    needs: ci-gate/);
   assert.match(workflow, /echo "sha=\$\{\{ needs\.ci-gate\.outputs\.sha \}\}" >> "\$GITHUB_OUTPUT"/);
   const prepareBody = workflow.split('      - name: Prepare release body\n')[1]?.split('\n      - name:')[0];
   assert.ok(prepareBody);
