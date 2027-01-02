@@ -75,12 +75,13 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
   const setWarningModel = (model: string | null) => setWarning(model ? { model, language } : null);
   const tinyasrModel = management.models["tinyasr"];
   const tinyasr = useTinyAsrPacks(Boolean(tinyasrModel), management.loadModels);
+  const packRun = useRef(0);
   const [routerRecommendation, setRouterRecommendation] = useState<{
     key: string;
     source: SwitchSource | null;
   } | null>(null);
   const recommendationKey = settings
-    ? JSON.stringify([language, settings.spoken_languages ?? []])
+    ? JSON.stringify([language, settings.spoken_languages ?? [], settings.transcription_acceleration])
     : null;
   useEffect(() => {
     if (!tinyasrModel || recommendationKey === null) return;
@@ -111,11 +112,12 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     .map((id) => tinyasr.packs.find((pack) => pack.id === id))
     .filter((pack): pack is Pack => Boolean(pack));
   const tinyasrReady =
-    tinyasrPacks.length > 0 && tinyasr.packs.length > 0
+    tinyasr.loaded &&
+    (tinyasrPacks.length > 0
       ? tinyasrPacks.every(
           (id) => tinyasr.packs.find((pack) => pack.id === id)?.installed === true,
         )
-      : Boolean(tinyasrModel?.downloaded && supportsSpokenLanguage(tinyasrModel, language));
+      : Boolean(tinyasrModel?.downloaded && supportsSpokenLanguage(tinyasrModel, language)));
   const tinyasrBusy = Boolean(tinyasr.busy);
   const tinyasrTotal = neededPacks.reduce(
     (sum, pack) => sum + (pack.installed ? pack.diskBytes : pack.downloadBytes),
@@ -190,6 +192,7 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
   const prepare = async (modelName: string) => {
     const info = management.models[modelName];
     if (!info) return;
+    if (info.engine === "tinyasr" && tinyasrBusy) return;
     if (!supports(info, language)) {
       if (info.downloaded) toast.error("Choose a model that supports your language.");
       else setWarningModel(modelName);
@@ -204,9 +207,12 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     const keepCurrent = !modelIsReady && selected !== modelName && Boolean(current && isLocalModel(current) && current.downloaded && !current.requires_setup);
     if (!keepCurrent) await updateSettings({ current_model: modelName, current_model_engine: info.engine });
     if (info.engine === "tinyasr") {
+      const run = packRun.current;
       for (const id of tinyasrPacks) {
+        if (run !== packRun.current) return;
         if (!tinyasr.packs.find((pack) => pack.id === id)?.installed) {
-          await tinyasr.change(id, true);
+          const done = await tinyasr.change(id, true);
+          if (!done || run !== packRun.current) return;
         }
       }
       return;
@@ -230,6 +236,10 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     language, savingLanguage, recommended, bestMatch, name, model, ready, warningModel,
     showTinyAsr: Boolean(tinyasrModel) && (tinyasrRecommended || settings?.current_model_engine === "tinyasr"),
     tinyasrReady, tinyasrBusy, tinyasrProgress, tinyasrSize, tinyasrProblem,
+    cancelTinyAsr: () => {
+      packRun.current += 1;
+      tinyasr.cancel();
+    },
     /** Resolves to whether the language was saved; the step shows why when it wasn't. */
     changeLanguage: async (value: string) => {
       // One save at a time, so a later pick can never be overtaken by an earlier one.
@@ -240,10 +250,12 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
       const previous = picked.current;
       picked.current = value;
       const patch = languageModelPatch(management, settings?.current_model, value);
+      packRun.current += 1;
       // A download already running is kept only when it can write the new language down.
       const stopped = name && name !== "tinyasr" && downloading(name) && !supportsSpokenLanguage(management.models[name], value) ? name : null;
       try {
         await updateSettings({ speech_language: value, ...patch });
+        if (tinyasrBusy || name === "tinyasr") tinyasr.cancel();
         localStorage.setItem(LANGUAGE_CHOSEN, value);
         if (!name || stopped || name === "tinyasr" || !downloading(name)) setTarget(null);
         setWarningModel(null);

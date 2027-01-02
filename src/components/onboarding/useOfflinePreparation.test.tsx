@@ -7,9 +7,11 @@ import catalog from "../../../src-tauri/src/tinyasr/catalog.json";
 
 const mocks = vi.hoisted(() => ({ settings: { speech_language: "en", current_model: "base.en", current_model_engine: "whisper" }, save: vi.fn() }));
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
 const events = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
 vi.mock("@/contexts/SettingsContext", () => ({ useSettings: () => ({ settings: mocks.settings, updateSettings: mocks.save }) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+vi.mock("sonner", () => ({ toast: { error: toasts.error, success: vi.fn(), info: vi.fn() } }));
 vi.mock("@/hooks/useTauriEvent", () => ({
   useTauriEvent: (name: string, handler: (payload: unknown) => void) => events.set(name, handler),
 }));
@@ -24,6 +26,7 @@ beforeEach(() => {
   localStorage.clear();
   events.clear();
   tauri.invoke.mockReset();
+  toasts.error.mockReset();
   Object.assign(mocks.settings, { speech_language: "en", current_model: "base.en", current_model_engine: "whisper" });
   mocks.save.mockReset();
   mocks.save.mockImplementation(async (updates: Partial<AppSettings>) => { Object.assign(mocks.settings, updates); });
@@ -289,6 +292,15 @@ it("recommends and downloads TinyASR for Bangla and selects it once the pack is 
   );
   act(() => events.get("tinyasr-progress")?.({ id: "bn", percent: 42 }));
   expect(result.current.tinyasrProgress).toBe(42);
+  const changes = () => tauri.invoke.mock.calls.filter(([command]) => command === "change_tinyasr_pack");
+  expect(changes()).toHaveLength(1);
+  await act(async () => {
+    result.current.download("tinyasr");
+    await result.current.prepare("tinyasr");
+  });
+  expect(changes()).toHaveLength(1);
+  expect(result.current.tinyasrProblem).toBeNull();
+  expect(toasts.error).not.toHaveBeenCalled();
   await act(async () => { finishPack(); await preparing; });
   rerender();
   await act(async () => {});
@@ -334,6 +346,71 @@ it("downloads every needed pack for a multi-language profile", async () => {
   await act(async () => { await result.current.prepare("tinyasr"); });
   expect(changes).toEqual(["bn", "en-ru-uk"]);
   expect(mocks.save).toHaveBeenCalledWith({ current_model: "tinyasr", current_model_engine: "tinyasr" });
+});
+
+it("stops queueing remaining packs when the language changes mid-download", async () => {
+  localStorage.setItem("onboarding-language-chosen", "bn");
+  Object.assign(mocks.settings, { speech_language: "bn", current_model: "", current_model_engine: "whisper" });
+  const tiny = tinyasrModel();
+  const ultra: ModelInfo = {
+    ...english,
+    name: "parakeet-ultra",
+    display_name: "Parakeet Ultra",
+    engine: "parakeet",
+    recommended: true,
+    downloaded: false,
+    supported_languages: ["en"],
+    accuracy_score: 10,
+    speed_score: 9,
+  };
+  const installed = new Set<string>();
+  const changes: string[] = [];
+  let releaseFirst: () => void = () => undefined;
+  tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    switch (command) {
+      case "get_model_recommendation":
+        return mocks.settings.speech_language === "bn"
+          ? { engine: "tinyasr", model: "bn", label: "TinyASR (bn)", packs: ["bn", "en-ru-uk"] }
+          : { engine: "parakeet", model: "parakeet-ultra", label: "Parakeet Ultra" };
+      case "tinyasr_packs":
+        return packStatuses(installed);
+      case "change_tinyasr_pack": {
+        const id = String(args?.id);
+        changes.push(id);
+        if (id === "bn") {
+          let resolve: () => void = () => undefined;
+          const pending = new Promise<void>((done) => { resolve = done; });
+          releaseFirst = resolve;
+          await pending;
+        }
+        installed.add(id);
+        return null;
+      }
+      case "cancel_tinyasr_download":
+        return null;
+      default:
+        return null;
+    }
+  });
+  const management = {
+    models: { tinyasr: tiny, "parakeet-ultra": ultra },
+    modelOrder: ["parakeet-ultra", "tinyasr"],
+    isLoading: false,
+    verifyingModels: new Set<string>(),
+    downloadProgress: {},
+    downloadModel: vi.fn().mockResolvedValue(undefined),
+    loadModels: vi.fn(async () => undefined),
+  } as unknown as OnboardingDesktopProps["modelManagement"];
+  const { result } = renderHook(() => useOfflinePreparation(management));
+  await act(async () => {});
+  let preparing: Promise<void> = Promise.resolve();
+  act(() => { preparing = result.current.prepare("tinyasr"); });
+  await waitFor(() => expect(changes).toEqual(["bn"]));
+  await act(async () => { await result.current.changeLanguage("en"); });
+  await act(async () => { releaseFirst(); await preparing; });
+  expect(changes).toEqual(["bn"]);
+  expect(tauri.invoke).toHaveBeenCalledWith("cancel_tinyasr_download");
+  expect(mocks.settings.current_model).not.toBe("tinyasr");
 });
 
 it("keeps Parakeet Ultra for English and never starts a TinyASR download", async () => {

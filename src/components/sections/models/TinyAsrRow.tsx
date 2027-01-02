@@ -65,11 +65,18 @@ export function TinyAsrRow({
     .filter((pack): pack is Pack => Boolean(pack));
   const missingNeeded = needed.filter((pack) => !pack.installed);
   const recommended = missingNeeded.length > 0;
-  // The pack being downloaded shows its progress instead of its button.
-  const toDownload = missingNeeded.filter((pack) => busy?.id !== pack.id);
   // With the drawer open, the pack's own line shows the progress.
   const progress = !open && busy?.download ? busy : null;
   const progressPack = progress ? packs.find((pack) => pack.id === progress.id) : undefined;
+  const totalBytes = missingNeeded.reduce((sum, pack) => sum + pack.downloadBytes, 0);
+  const downloadLabel = missingNeeded.length === 1
+    ? `Download ${recommendedFor(missingNeeded[0], dictationLanguage)} · ${formatModelSize(totalBytes)}`
+    : `Download ${missingNeeded.map((pack) => recommendedFor(pack, dictationLanguage)).join(" + ")} · ${formatModelSize(totalBytes)}`;
+  const downloadAll = async () => {
+    for (const pack of missingNeeded) {
+      if (!(await change(pack.id, true))) break;
+    }
+  };
   const showRadio = selected || (hasPacks && !missing);
   const radioState: SourceRadioState = !selected
     ? "use"
@@ -122,21 +129,15 @@ export function TinyAsrRow({
                 label={`Downloading ${progressPack ? packNames(progressPack) : "TinyASR pack"}`}
                 percent={progress.percent}
               />
-            ) : toDownload.length ? (
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                {toDownload.map((pack) => (
-                  <SourceRowButton
-                    key={pack.id}
-                    primary={primary}
-                    disabled={Boolean(busy)}
-                    onClick={() => void change(pack.id, true).catch(() => undefined)}
-                  >
-                    <Download className="size-3.5" />
-                    Download {recommendedFor(pack, dictationLanguage)} ·{" "}
-                    {formatModelSize(pack.downloadBytes)}
-                  </SourceRowButton>
-                ))}
-              </div>
+            ) : recommended && !busy?.download ? (
+              <SourceRowButton
+                primary={primary}
+                disabled={Boolean(busy)}
+                onClick={() => void downloadAll().catch(() => undefined)}
+              >
+                <Download className="size-3.5" />
+                {downloadLabel}
+              </SourceRowButton>
             ) : null}
             {showRadio ? (
               <SourceRadio value={model.name} label="Use TinyASR" state={radioState} primary={primary && !recommended} />

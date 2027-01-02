@@ -263,6 +263,23 @@ describe("ModelsSection: a language the selected model can't do", () => {
     expect(onDownload).not.toHaveBeenCalled();
   });
 
+  it("cancels a TinyASR pack download through cancel_tinyasr_download", async () => {
+    const bnPack = { engine: "tinyasr" as const, model: "bn", label: "TinyASR (bn)", packs: ["bn", "en-ru-uk"] };
+    pendingLanguage = {
+      id: 6,
+      language: "bn",
+      from_language: "en",
+      from: toV3.to,
+      download: bnPack,
+      downloading: true,
+      progress: 40,
+    };
+    renderOn(v3);
+    expect(await screen.findByText(/Downloading TinyASR \(bn\) for Bengali/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel download" }));
+    expect(mocks.invoke).toHaveBeenCalledWith("cancel_tinyasr_download", undefined);
+  });
+
   it("says so when Voicetypr has no model here for the language, with nothing to press", async () => {
     mockSettings = { ...mockSettings, speech_language: "ja" };
     languageStatus = {

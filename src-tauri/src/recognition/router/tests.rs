@@ -527,6 +527,38 @@ fn bangla_recommends_tinyasr_on_every_machine_not_whisper_turbo() {
 }
 
 #[test]
+fn downloaded_whisper_stays_a_runnable_fallback_without_becoming_the_recommendation() {
+    for machine in [MAC, Machine::MacIntel, WINDOWS_GPU] {
+        let downloaded = BTreeSet::from([TURBO.to_string()]);
+        let facts = Facts {
+            machine,
+            language: "bn",
+            spoken: &["bn"],
+            downloaded: &downloaded,
+            cloud_keys: &[],
+            cloud_models: &[],
+            cloud_allowed: false,
+        };
+        let routed = route(&facts);
+        assert!(
+            routed.best.is_none_or(|choice| choice.model != TURBO),
+            "{machine:?}"
+        );
+        let ready = routed.ready.unwrap_or_else(|| panic!("{machine:?}"));
+        assert_eq!(
+            (ready.engine, ready.model, ready.reason),
+            ("whisper", TURBO, Reason::AlreadyDownloaded),
+            "{machine:?}"
+        );
+        assert_eq!(recommendation(&facts).unwrap().engine, "tinyasr");
+        assert!(matches!(
+            language_download_choice(&routed, "bn"),
+            LanguageDownload::Model(choice) if choice.engine == "tinyasr"
+        ));
+    }
+}
+
+#[test]
 fn english_and_bangla_recommends_tinyasr_with_both_packs() {
     for machine in [MAC, Machine::MacIntel, WINDOWS_GPU, WINDOWS_CPU] {
         for (language, spoken, expected) in [

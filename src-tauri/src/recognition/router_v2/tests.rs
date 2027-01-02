@@ -197,14 +197,17 @@ fn german_function_words_reroute_from_english_only_v2_to_turbo() {
 }
 
 #[test]
-fn bengali_script_does_not_reroute_to_unrecommended_whisper_turbo() {
-    // Whisper Turbo fails the WER threshold for Bangla, so TinyASR is the
-    // recommended engine there and a downloaded Whisper is not an automatic
-    // alternate for a Bengali script mismatch.
+fn bengali_script_reroutes_to_a_covering_multilingual_alternate() {
     let plan = v2_turbo_plan(&["en", "bn"], "en");
+    let decision = rerouted(&plan, "আমি বাংলা বলছি এবং এখন লিখছি");
+    let Some((target, reason, language)) = decision.reroute() else {
+        panic!("expected reroute, got {decision:?}");
+    };
+    assert_eq!(reason, RerouteReason::ScriptMismatch);
+    assert_eq!(language, "bn");
     assert_eq!(
-        rerouted(&plan, "আমি বাংলা বলছি এবং এখন লিখছি"),
-        RerouteDecision::Keep
+        (target.engine.as_str(), target.model.as_str()),
+        ("whisper", TURBO)
     );
 }
 

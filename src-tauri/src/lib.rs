@@ -271,6 +271,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             provider_capabilities::command::resolve_provider_capability,
             tinyasr::manager::tinyasr_packs,
             tinyasr::manager::change_tinyasr_pack,
+            tinyasr::manager::cancel_tinyasr_download,
             get_model_status,
             get_model_load_state,
             preload_model,

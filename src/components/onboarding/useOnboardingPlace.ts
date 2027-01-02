@@ -297,7 +297,8 @@ export function useOnboardingPlace({
     },
     onCancelDownload: (name: string) => {
       preparation.forget(name);
-      if (name !== "tinyasr") void cancelDownload(name);
+      if (name === "tinyasr") preparation.cancelTinyAsr();
+      else void cancelDownload(name);
     },
     isModelReady,
     onGpuToggle: (checked: boolean) => {

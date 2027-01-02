@@ -103,6 +103,7 @@ pub fn route(facts: &Facts) -> Route {
             && whisper_accurate_all(language, facts.spoken));
     let mut ordered = Vec::new();
     let mut excluded = Vec::new();
+    let mut accuracy_fallbacks = Vec::new();
     for (engine, model) in todays_order(facts.machine) {
         // Nano is the recommended download in onboarding and Settings.
         // Only promote the larger 2B when its files are already verified.
@@ -119,7 +120,10 @@ pub fn route(facts: &Facts) -> Route {
                 && !whisper_accurate(language, model));
         let (reason, evidence) = if too_slow(facts.machine, engine, model) {
             (Reason::TooSlowHere, Evidence::Measured(WINDOWS_LAPTOP))
-        } else if inaccurate {
+        } else if small_inaccurate || whisper_inaccurate {
+            if whisper_inaccurate && !small_inaccurate {
+                accuracy_fallbacks.push((engine, model));
+            }
             (Reason::NotRecommendedForAccuracy, Evidence::Unproven)
         } else {
             ordered.push((engine, model));
@@ -255,6 +259,23 @@ pub fn route(facts: &Facts) -> Route {
             .map(|c| Choice {
                 reason: Reason::AlreadyDownloaded,
                 ..*c
+            })
+            .or_else(|| {
+                // An already-downloaded Whisper that only lost its
+                // recommendation still runs when nothing better is here.
+                accuracy_fallbacks
+                    .iter()
+                    .filter(|&&(engine, model)| {
+                        facts.downloaded.contains(model)
+                            && (only_english || !english_only(engine, model))
+                    })
+                    .map(|&(engine, model)| Choice {
+                        engine,
+                        model,
+                        reason: Reason::AlreadyDownloaded,
+                        evidence: Evidence::Unproven,
+                    })
+                    .next()
             }),
     };
     let tinyasr_download = if tinyasr_wins {

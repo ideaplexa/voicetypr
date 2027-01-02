@@ -106,13 +106,18 @@ describe("TinyASR in the local models list", () => {
     expect(invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "bn", download: true });
   });
 
-  it("offers every missing pack for a multi-pack recommendation", async () => {
+  it("offers one action that downloads every missing recommended pack", async () => {
     render(<Panel language="bn" recommendation={{ engine: "tinyasr", model: "bn", label: "TinyASR (bn)", packs: ["bn", "en-ru-uk"] }} />);
-    await userEvent.click(await screen.findByRole("button", { name: /Download Bangla/ }));
+    const button = await screen.findByRole("button", { name: /Download Bangla \+ English/ });
+    await userEvent.click(button);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "en-ru-uk", download: true }),
+    );
     expect(invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "bn", download: true });
-    await waitFor(() => expect(screen.getByRole("button", { name: /Download English/ })).toBeEnabled());
-    await userEvent.click(screen.getByRole("button", { name: /Download English/ }));
-    expect(invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "en-ru-uk", download: true });
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "change_tinyasr_pack").map(([, args]) => args)).toEqual([
+      { id: "bn", download: true },
+      { id: "en-ru-uk", download: true },
+    ]);
   });
 
   it("shows Use TinyASR when every recommended pack is installed", async () => {

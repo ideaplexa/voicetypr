@@ -24,7 +24,7 @@ import {
 import { ActiveSourceCard, type ActiveSourceStatus } from "./models/ActiveSourceCard";
 import { cloudCapabilityLabel } from "./models/cloudCapabilities";
 import { CloudApiKeyModal, CloudProvidersPanel } from "./models/CloudProvidersBlock";
-import { useTinyAsrPacks } from "@/components/sections/models/useTinyAsrPacks";
+import { usePackRun, useTinyAsrPacks } from "@/components/sections/models/useTinyAsrPacks";
 import { LocalModelsPanel } from "./models/LocalModelsPanel";
 import { localModelSize } from "@/components/sections/models/LocalModelsList";
 import { LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
@@ -191,6 +191,7 @@ export function ModelsSection({
       ? downloadProgress[modelName]
       : modelManagementContext?.progressStore.get()[modelName];
   const activeCloudHold = useRef<number | undefined>(undefined);
+  const packRun = usePackRun();
   const cloudNoticeId = held?.guidance === "cloud" ? held.id : undefined;
   useEffect(() => {
     const activeId = sourceFilter === "local" ? cloudNoticeId : undefined;
@@ -210,12 +211,16 @@ export function ModelsSection({
       ? engineSwitch.change
       : null;
   const dismiss = { label: "Got it", secondary: true, run: () => { setUndoProblem(null); engineSwitch.dismiss(); } };
-  const startRecommendedDownload = async (target: { engine: string; model: string; packs?: string[] }) => {
+  async function startRecommendedDownload(target: { engine: string; model: string; packs?: string[] }) {
     if (target.engine === "tinyasr") {
+      if (tinyasr.busy) return;
+      const run = packRun.start();
       const packs = target.packs?.length ? target.packs : [target.model];
       for (const id of packs) {
+        if (run !== packRun.current()) return;
         if (!tinyasr.packs.find((pack) => pack.id === id)?.installed) {
-          await tinyasr.change(id, true);
+          const done = await tinyasr.change(id, true);
+          if (!done || run !== packRun.current()) return;
         }
       }
       return;
@@ -223,7 +228,11 @@ export function ModelsSection({
     if (currentDownloadProgress(target.model) === undefined && !verifyingModels.has(target.model)) {
       await onDownload(target.model);
     }
-  };
+  }
+  function cancelTinyAsrRun() {
+    packRun.bump();
+    tinyasr.cancel();
+  }
   let notice: { kind: "engine-switch" | "language"; value: ModelLanguageNotice } | null = null;
   if (held && (cloudNoticeId === undefined || sourceFilter === "local")) {
     const target = held.download;
@@ -235,7 +244,11 @@ export function ModelsSection({
           if (started) return startRecommendedDownload(target);
         }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(held.language)}`, error));
       },
-      () => { if (target && target.engine !== "tinyasr") void onCancelDownload(target.model); },
+      () => {
+        if (!target) return;
+        if (target.engine === "tinyasr") cancelTinyAsrRun();
+        else void onCancelDownload(target.model);
+      },
       () => setSourceFilter("cloud"),
     ) };
   } else if (undoProblem) {
@@ -289,6 +302,8 @@ export function ModelsSection({
   }
   async function chooseLanguage(value: string) {
     if (value === held?.language) return;
+    packRun.bump();
+    if (tinyasr.busy || held?.download?.engine === "tinyasr") tinyasr.cancel();
     try {
       if (onDevice) {
         const result = await language.chooseLanguageOnDevice(value);

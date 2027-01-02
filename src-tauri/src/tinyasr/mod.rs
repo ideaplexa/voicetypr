@@ -13,7 +13,11 @@ mod tests {
             .split_once("tauri::generate_handler![")
             .unwrap()
             .1;
-        for command in ["tinyasr_packs", "change_tinyasr_pack"] {
+        for command in [
+            "tinyasr_packs",
+            "change_tinyasr_pack",
+            "cancel_tinyasr_download",
+        ] {
             assert!(handler.contains(&format!("tinyasr::manager::{command},")));
         }
     }
