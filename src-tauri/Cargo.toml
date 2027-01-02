@@ -1,6 +1,6 @@
 [package]
 name = "voicetypr"
-version = "2.1.1"
+version = "2.1.2"
 description = "open source voice to text transcription app"
 authors = ["moinulmoin"]
 edition = "2021"
