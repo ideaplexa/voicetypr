@@ -13,10 +13,11 @@ decisions: `plans/MASTER-PLAN.md`.
 
 - Review and tests: use a fresh adversarial review only for risky or core changes (recording and data loss, locks and threading, native code, release and updater, security and keys, cloud engines); small UI and copy changes get a self-check with screenshots. Write tests that would catch a real regression in core behaviour; no showcase tests.
 - Follow the founder's requirements exactly; check `plans/` for the task first.
-- Commit, push, and open PRs autonomously (one git worktree per slice) without
-  waiting for confirmation; only pause to ask for founder direction on genuinely
-  critical, destructive, or product/release-gating decisions (e.g., cutting a
-  public release or publishing).
+- Commit, push, open/merge PRs, and publish verified builds or releases
+  autonomously (one git worktree per slice) once the work is built, tested, and
+  verified — do not pause to ask permission just to ship or publish. Only pause
+  for founder input when a product direction, design/copy opinion, scope
+  trade-off, or genuinely destructive/irreversible call needs a decision.
 - Smoke testing (`NEEDS-SMOKE`): reserve it for changes that genuinely depend on
   real OS/hardware runtime behaviour tests and CI cannot prove (mic/audio
   capture, CoreML/Metal/Vulkan, NSPanel focus/windowing, global hotkeys,
