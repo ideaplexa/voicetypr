@@ -750,7 +750,9 @@ describe("RemoteServerCard", () => {
       const user = userEvent.setup();
       await user.click(select);
 
-      const nextModel = await screen.findByText("Base English");
+      const nextModel = await screen.findByRole("option", { name: "Base English" });
+      // The popup ignores the pointer until it has been positioned.
+      await waitFor(() => expect(nextModel.closest('[style*="pointer-events: none"]')).toBeNull());
       await user.click(nextModel);
 
       await waitFor(() => {
