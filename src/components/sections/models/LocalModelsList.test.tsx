@@ -178,6 +178,21 @@ describe("local delivery labels", () => {
     expect(screen.getByText(facts("Realtime · 99 languages · 1.6 GB"))).toBeInTheDocument();
   });
 
+  it("offers the 8-bit Turbo swap as a smaller version that frees space", async () => {
+    const onDownload = list({
+      ...whisper,
+      size: 1_624_555_275,
+      update_size: 874_188_075,
+    });
+    expect(
+      screen.getByText("Smaller version available (874 MB, frees ~750 MB)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/more accurate/)).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Switch to 874 MB" });
+    await userEvent.click(button);
+    expect(onDownload).toHaveBeenCalledWith("large-v3-turbo");
+  });
+
   it("labels native macOS Parakeet rows as realtime", () => {
     list(macParakeet);
     expect(screen.getByText(facts("Realtime · 25 languages · 948 MB"))).toBeInTheDocument();
@@ -198,6 +213,17 @@ describe("local delivery labels", () => {
     expect(screen.getByText(facts("Batch · 14 languages · 887 MB"))).toBeInTheDocument();
     expect(screen.queryByText(facts("Realtime · 14 languages · 887 MB"))).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Batch:/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps Cohere Nano's smaller newer generation as an accuracy update", () => {
+    list({
+      ...cohere,
+      size: 529_794_507,
+      update_size: 509_944_000,
+    });
+    expect(screen.getByText("Update available: more accurate, 510 MB")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+    expect(screen.queryByText(/Smaller version available/)).not.toBeInTheDocument();
   });
 
   it("labels Nano as Batch while the Nano Metal pilot serves", () => {

@@ -96,7 +96,15 @@ export function LocalModelRow({
   const selected = usable && !activeRemoteServer && currentModel === name;
   const size = localModelSize(model);
   const busy = progress !== undefined || verifyingModels.has(name);
-  const update = usable && !busy && model.update_size ? formatModelSize(model.update_size) : null;
+  const updateBytes = usable && !busy && model.update_size ? model.update_size : null;
+  const update = updateBytes !== null ? formatModelSize(updateBytes) : null;
+  // A smaller Whisper replacement (e.g. the 8-bit Turbo over a 1.6 GB f16
+  // file) is a size swap, not an accuracy upgrade. Cohere/Parakeet generations
+  // can also be smaller while being more accurate, so keep their update copy.
+  const freed =
+    model.engine === "whisper" && updateBytes !== null && updateBytes < (model.size ?? 0)
+      ? formatModelSize((model.size ?? 0) - updateBytes)
+      : null;
   const error = downloadErrors[name];
   const phase = downloadPhases[name];
   const preparing =
@@ -167,7 +175,9 @@ export function LocalModelRow({
         <>
           {update ? (
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Update available: more accurate, {update}
+              {freed
+                ? `Smaller version available (${update}, frees ~${freed})`
+                : `Update available: more accurate, ${update}`}
             </p>
           ) : null}
           {preparing ? (
@@ -185,7 +195,7 @@ export function LocalModelRow({
           {update ? (
             <SourceRowButton onClick={() => onDownload(name)}>
               <Download className="size-3.5" />
-              Update
+              {freed ? `Switch to ${update}` : "Update"}
             </SourceRowButton>
           ) : null}
           {verifyingModels.has(name) || preparing ? (

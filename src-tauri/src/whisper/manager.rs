@@ -72,8 +72,10 @@ pub struct WhisperManager {
 pub type ActiveDownloads = Mutex<HashMap<String, Arc<AtomicBool>>>;
 
 /// Whether a catalog model is offered in the UI list. Pure so both platforms are testable.
-pub(crate) fn is_model_listed(name: &str, downloaded: bool, is_macos: bool) -> bool {
-    !(is_macos && name == "small.en" && !downloaded)
+/// Only Apple Silicon Macs hide Small (English), because Parakeet covers that tier
+/// there; Intel Macs have no Parakeet and keep it listed.
+pub(crate) fn is_model_listed(name: &str, downloaded: bool, os: &str, arch: &str) -> bool {
+    !((os, arch) == ("macos", "aarch64") && name == "small.en" && !downloaded)
 }
 
 /// The file in the models folder that holds `model`.
@@ -285,17 +287,46 @@ impl WhisperManager {
         self.models.clone()
     }
 
-    /// Catalog entries to show in the model list. On macOS, Whisper small.en is
-    /// hidden unless already downloaded (Parakeet covers that tier); elsewhere
-    /// every entry is listed.
+    /// Catalog entries to show in the model list. On Apple Silicon Macs, Whisper
+    /// small.en is hidden unless already downloaded (Parakeet covers that tier);
+    /// Intel Macs and Windows list every entry.
     pub fn get_listed_models(&self) -> HashMap<String, ModelInfo> {
         self.models
             .iter()
             .filter(|(name, info)| {
-                is_model_listed(name, info.downloaded, cfg!(target_os = "macos"))
+                is_model_listed(
+                    name,
+                    info.downloaded,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                )
             })
             .map(|(name, info)| (name.clone(), info.clone()))
             .collect()
+    }
+
+    /// Bytes of the update offered over an installed older file, if any.
+    pub fn update_size(&self, model_name: &str) -> Option<u64> {
+        self.models
+            .get(model_name)
+            .and_then(|info| turbo::update_size(info, &self.models_dir))
+    }
+
+    /// What a download should install. When Turbo still has a legacy f16 file,
+    /// an update targets the 8-bit file explicitly so the swap can free it;
+    /// every other download resolves to the model's current file.
+    pub fn get_download_info(&self, model_name: &str) -> Result<(ModelInfo, PathBuf), String> {
+        if self
+            .models
+            .get(model_name)
+            .is_some_and(|info| turbo::update_size(info, &self.models_dir).is_some())
+        {
+            return Ok((
+                turbo::catalog_entry(),
+                self.models_dir.join(turbo::q8_file_name()),
+            ));
+        }
+        self.get_model_info(model_name)
     }
 
     pub fn get_models_status_mut(&mut self) -> &mut HashMap<String, ModelInfo> {

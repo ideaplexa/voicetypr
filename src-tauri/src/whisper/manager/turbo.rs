@@ -58,11 +58,14 @@ pub(super) fn catalog_entry() -> ModelInfo {
     }
 }
 
-/// Points Turbo's entry at the file that serves it: a complete f16 file when one
-/// is installed, otherwise the 8-bit file. Other models are left alone.
+/// Points Turbo's entry at the file that serves it: a complete 8-bit file when
+/// one is installed, otherwise a complete f16 file, otherwise the 8-bit file.
+/// Other models are left alone.
 pub(super) fn resolve(info: &mut ModelInfo, models_dir: &Path) {
     if info.name == TURBO {
-        let file = if F16.is_installed(models_dir) {
+        let file = if Q8.is_installed(models_dir) {
+            &Q8
+        } else if F16.is_installed(models_dir) {
             &F16
         } else {
             &Q8
@@ -78,6 +81,19 @@ pub(super) fn file_name(info: &ModelInfo) -> Option<&'static str> {
     } else {
         Q8.file_name
     })
+}
+
+/// Bytes of the 8-bit file offered over an installed legacy f16 file. `None`
+/// once the 8-bit file is installed, so a fresh install or a finished swap is
+/// not offered an update.
+pub(super) fn update_size(info: &ModelInfo, models_dir: &Path) -> Option<u64> {
+    (info.name == TURBO && !Q8.is_installed(models_dir) && F16.is_installed(models_dir))
+        .then_some(Q8.size)
+}
+
+/// The 8-bit file name, so a download can target it explicitly when swapping.
+pub(super) fn q8_file_name() -> &'static str {
+    Q8.file_name
 }
 
 pub(super) fn removable_file_names() -> [&'static str; 4] {
@@ -107,6 +123,28 @@ pub(super) fn remove_unusable_legacy(info: &ModelInfo, models_dir: &Path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => log::warn!(
                 "Cannot remove an incomplete Large v3 Turbo download: {:?}",
+                e.kind()
+            ),
+        }
+    }
+}
+
+/// After the 8-bit file is verified and in place, frees the legacy f16 file it
+/// replaces (and any interrupted f16 download). Runs whenever the 8-bit file is
+/// installed, so a stale f16 file left by an OS lock is retried on the next
+/// install; failures are logged and `resolve` already prefers the 8-bit file.
+pub(super) fn retire_legacy_after_swap(info: &ModelInfo, models_dir: &Path) {
+    let q8_in_place = Q8.is_installed(models_dir)
+        || (file_name(info) == Some(Q8.file_name) && models_dir.join(Q8.file_name).is_file());
+    if !q8_in_place {
+        return;
+    }
+    for name in [F16.file_name, "large-v3-turbo.bin.partial"] {
+        match std::fs::remove_file(models_dir.join(name)) {
+            Ok(()) => log::info!("Removed the legacy Large v3 Turbo file after the 8-bit swap"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log::warn!(
+                "Cannot remove the legacy Large v3 Turbo file: {:?}",
                 e.kind()
             ),
         }
