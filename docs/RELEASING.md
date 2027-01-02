@@ -85,8 +85,9 @@
     Windows builds by default.
   - Stable pushes the version bump and tag to the dispatched branch (`main` or
     `hotfix/*`); beta pushes only the tag, leaving the branch unchanged.
-  - The release is created as a **draft**; publishing is a separate,
-    founder-approved step (`gh release edit <tag> --draft=false`).
+  - The release is created as a **draft** so assets and `latest.json` notes can
+    be verified first; once verified, publish it directly
+    (`gh release edit <tag> --draft=false`).
   - The job fails if the dispatched branch moves during the build — don't push
     to that branch while a release runs.
   - `CHANGELOG.md` is edited by hand before releasing.
