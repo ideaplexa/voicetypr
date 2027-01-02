@@ -11,6 +11,90 @@ use super::types::{
 };
 use crate::whisper::manager::MULTILINGUAL_SMALL;
 
+fn whisper_accurate(language: &str, model: &str) -> bool {
+    if model == MULTILINGUAL_SMALL {
+        small_meets_cutoff(language)
+    } else {
+        qualifies(whisper_wer(language).1, MAX_RECOMMENDED_WER)
+    }
+}
+
+fn accurate_for(engine: &str, model: &str, language: &str) -> bool {
+    engine != "whisper" || whisper_accurate(language, model)
+}
+
+/// Whisper is only a recommendation when its published WER clears the same
+/// threshold for every spoken language.
+fn whisper_accurate_all(language: &str, spoken: &[&str]) -> bool {
+    let languages: Vec<&str> = std::iter::once(language)
+        .chain(spoken.iter().copied())
+        .filter(|code| *code != "auto")
+        .collect();
+    !languages.is_empty()
+        && languages
+            .iter()
+            .all(|code| qualifies(whisper_wer(code).1, MAX_RECOMMENDED_WER))
+}
+
+/// TinyASR packs covering every spoken language, or `None` when a language has
+/// no pack. One pack is preferred when it covers the whole set; otherwise one
+/// pack per language, in the desktop priority order.
+fn tinyasr_pack_set(language: &str, spoken: &[&str]) -> Option<Vec<&'static str>> {
+    let mut languages: Vec<&str> = Vec::new();
+    for code in std::iter::once(language).chain(spoken.iter().copied()) {
+        if code != "auto" && !languages.contains(&code) {
+            languages.push(code);
+        }
+    }
+    if languages.is_empty() {
+        return None;
+    }
+    if let Some(pack) = crate::tinyasr::catalog::matching(language, |pack| {
+        languages
+            .iter()
+            .all(|code| pack.languages.iter().any(|packed| packed == code))
+    }) {
+        return Some(vec![pack.id.as_str()]);
+    }
+    let mut packs: Vec<&'static str> = Vec::new();
+    let mut covered: Vec<&str> = Vec::new();
+    for code in languages {
+        if covered.contains(&code) {
+            continue;
+        }
+        let pack = crate::tinyasr::catalog::matching(code, |_| true)?;
+        if !packs.contains(&pack.id.as_str()) {
+            packs.push(pack.id.as_str());
+        }
+        covered.extend(pack.languages.iter().map(String::as_str));
+    }
+    // A pack already covered by the others is redundant (bn + gu keeps the
+    // shared gu-bn-pa-si-or-as pack, not a second bn pack).
+    let pruned = packs
+        .iter()
+        .enumerate()
+        .filter(|(index, id)| {
+            packs.len() == 1
+                || crate::tinyasr::catalog::pack(id)
+                    .map(|pack| {
+                        pack.languages.iter().any(|language| {
+                            !packs.iter().enumerate().any(|(other, other_id)| {
+                                other != *index
+                                    && crate::tinyasr::catalog::pack(other_id).is_ok_and(
+                                        |candidate| {
+                                            candidate.languages.iter().any(|code| code == language)
+                                        },
+                                    )
+                            })
+                        })
+                    })
+                    .unwrap_or(true)
+        })
+        .map(|(_, id)| *id)
+        .collect();
+    Some(pruned)
+}
+
 pub fn route(facts: &Facts) -> Route {
     let language = facts.language;
     let tinyasr_packs = tinyasr_pack_set(language, facts.spoken);
