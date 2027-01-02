@@ -13,15 +13,13 @@ import { isCloudEngine, resolveCloudModelLabel } from "@/lib/cloudProviders";
 import { AlertCircle } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/settings/SettingsButton";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { ChevronDown } from "lucide-react";
 import { getErrorMessage } from "@/utils/error";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useModelDownloadProgress,
   useOptionalModelManagementContext,
 } from "@/contexts/ModelManagementContext";
-import { ActiveSourceCard, type ActiveSourceStatus } from "./models/ActiveSourceCard";
+import { ActiveSourceCard } from "./models/ActiveSourceCard";
 import { cloudCapabilityLabel } from "./models/cloudCapabilities";
 import { CloudApiKeyModal, CloudProvidersPanel } from "./models/CloudProvidersBlock";
 import { usePackRun, useTinyAsrPacks } from "@/components/sections/models/useTinyAsrPacks";
@@ -30,13 +28,12 @@ import { localModelSize } from "@/components/sections/models/LocalModelsList";
 import { AutomaticLanguageNotices, LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
 import { languageReadinessRows } from "@/components/sections/models/languageReadiness";
 import { useAutomaticLanguage } from "@/components/sections/models/useAutomaticLanguage";
-import { ModelOptions } from "./models/ModelOptions";
+import { AdvancedModelsCard } from "./models/AdvancedModelsCard";
+import { activeSourceStatus } from "./models/activeSourceStatus";
 import { ModelsSourcesHeader } from "./models/ModelsSourcesHeader";
 import { RealtimeWordsRow } from "./models/RealtimeWordsRow";
 import { RemoteServersBlock } from "./models/RemoteServersBlock";
 import { SourceTabs } from "./models/SourceTabs";
-import { WhisperSpeedCard } from "./models/WhisperSpeedCard";
-import { TranscriptionPerformanceCard } from "./recording/TranscriptionPerformanceCard";
 import type { ModelsSectionProps, SourceFilter } from "./models/types";
 import { useCloudProviders } from "./models/useCloudProviders";
 import { useModelLoading } from "./models/useModelLoading";
@@ -435,26 +432,13 @@ export function ModelsSection({
 
   const problem = languageProblem ?? (selectProblem ? { title: `Couldn't ${selectProblem.load ? "load" : "switch to"} ${modelLabel(selectProblem.model)}`, reason: selectProblem.reason } : null);
 
-  const sourceStatus: ActiveSourceStatus = remotes.sourceChoiceRequired
-    ? "choose"
-    : sourceBlocked
-      ? "blocked"
-    : currentLoad === "loading"
-      ? "loading"
-      : currentLoad === "failed"
-        ? "failed"
-        : "ready";
-  const statusLine = remotes.sourceChoiceRequired
-    ? "Couldn’t read network settings. Choose a model for this session."
-    : sourceBlocked
-      ? `Local model required. ${activeSourceName} is off.`
-    : currentLoad === "loading"
-      ? `Loading ${activeSourceName}…`
-      : currentLoad === "failed"
-        ? `Not loaded: ${activeSourceName}`
-        : activeSourceName === activeSourceFamily
-          ? `In use: ${activeSourceName}`
-          : `In use: ${activeSourceName} · ${activeSourceFamily}`;
+  const { status: sourceStatus, statusLine } = activeSourceStatus({
+    sourceChoiceRequired: remotes.sourceChoiceRequired,
+    sourceBlocked,
+    currentLoad,
+    activeSourceName,
+    activeSourceFamily,
+  });
   const activeFacts = remotes.sourceChoiceRequired
     ? "Pick what transcribes for this session."
     : sourceBlocked
@@ -593,31 +577,13 @@ export function ModelsSection({
           blocked={policy.disable_network_sharing ? blockedNotice(policy) : undefined}
         />
         {showAdvanced ? (
-          <Collapsible className="overflow-hidden rounded-[14px] border border-border bg-card">
-            <CollapsibleTrigger className="group flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/50">
-              <span className="min-w-0 flex-1">
-                <span className="block text-[13.5px] font-medium text-foreground">Advanced</span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  Paragraphs, cleanup and performance for the model in use.
-                </span>
-              </span>
-              <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" aria-hidden />
-            </CollapsibleTrigger>
-            <CollapsibleContent className="border-t border-border/70 px-4 pb-4">
-              <ModelOptions
-                engine={language.currentEngine}
-                modelName={language.currentModelName}
-                activeLanguage={language.languageValue}
-                isEnglishOnlyModel={language.isEnglishOnlyModel}
-              />
-              <div className="mt-3 flex flex-col gap-3">
-                {language.currentEngine === "whisper" && trackedSource === "local" ? (
-                  <WhisperSpeedCard />
-                ) : null}
-                {trackedSource === "local" ? <TranscriptionPerformanceCard /> : null}
-              </div>
-            </CollapsibleContent>
-          </Collapsible>
+          <AdvancedModelsCard
+            engine={language.currentEngine}
+            modelName={language.currentModelName}
+            activeLanguage={language.languageValue}
+            isEnglishOnlyModel={language.isEnglishOnlyModel}
+            local={trackedSource === "local"}
+          />
         ) : null}
       </SettingsPage>
       <CloudApiKeyModal cloud={cloud} />
