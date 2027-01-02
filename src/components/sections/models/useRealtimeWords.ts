@@ -9,10 +9,11 @@ import { toast } from "sonner";
 
 const log = createLogger("models");
 
-/** Whether the active model streams, and the Realtime words switch (transcription_mode). */
+/** Whether the active model streams, and the Realtime/Batch choice (transcription_mode). */
 export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
   const { settings, updateSettings, refreshSettings } = useSettings();
   const [capabilities, setCapabilities] = useState<ActiveStreamCapabilities | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [isActivating, setIsActivating] = useState(false);
   const transcriptionMode = settings?.transcription_mode ?? "regular";
   const speechLanguage = settings?.speech_language;
@@ -26,11 +27,17 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
     const revision = ++requestRevision.current;
     return invoke<ActiveStreamCapabilities>("get_active_stream_capabilities")
       .then((next) => {
-        if (revision === requestRevision.current) setCapabilities(next);
+        if (revision === requestRevision.current) {
+          setCapabilities(next);
+          setIsLoading(false);
+        }
       })
       .catch((error) => {
         log.warn("Failed to load stream capabilities:", error);
-        if (revision === requestRevision.current) setCapabilities(null);
+        if (revision === requestRevision.current) {
+          setCapabilities(null);
+          setIsLoading(false);
+        }
       });
   }, []);
 
@@ -48,6 +55,7 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
   // model/engine settings themselves did not change.
   useTauriEvent("sharing-status-changed", () => {
     setCapabilities(null);
+    setIsLoading(true);
     return refreshCapabilities();
   });
 
@@ -81,6 +89,7 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
   const streams = capabilities?.capabilities?.supports_streaming === true;
   return {
     streams,
+    isLoading,
     isActivating,
     realtimeOn: streams && transcriptionMode === "live_preview",
     setRealtime,

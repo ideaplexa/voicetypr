@@ -9,6 +9,7 @@ describe("native menu and island navigation", () => {
     ["open_models", { screen: "transcription", source: "local" }],
     ["open_cloud_keys", { screen: "transcription", source: "cloud" }],
     ["choose_mic", { screen: "recording" }],
+    ["open_agent_note", { screen: "recording" }],
   ] as const)("routes %s", (action, destination) => {
     expect(islandDestination(action)).toEqual(destination);
   });

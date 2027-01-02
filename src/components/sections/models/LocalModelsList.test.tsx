@@ -157,31 +157,10 @@ describe("local delivery labels", () => {
     size: 887_095_296,
   };
 
-  it("explains the delivery label without picking the model", async () => {
-    const onSelect = vi.fn();
-    render(
-      <RadioGroup value="" onValueChange={onSelect}>
-        <LocalModelsList
-          models={[[whisper.name, whisper]]}
-          downloadPhases={{}}
-          verifyingModels={new Set()}
-          downloadErrors={{}}
-          onDownload={vi.fn()}
-          onDelete={vi.fn()}
-          onCancelDownload={vi.fn()}
-          onSelect={vi.fn()}
-          activeRemoteServer={null}
-          clearActiveRemote={vi.fn()}
-        />
-      </RadioGroup>,
-    );
-    const info = screen.getByRole("button", { name: /^Realtime: Transcribes while you speak/ });
-    await userEvent.hover(info);
-    expect(
-      await screen.findByText("Transcribes while you speak so words appear sooner."),
-    ).toBeInTheDocument();
-    await userEvent.click(info);
-    expect(onSelect).not.toHaveBeenCalled();
+  it("shows the delivery label without an info button on the row", () => {
+    list(whisper);
+    expect(screen.getByText(facts("Realtime · 99 languages · 874 MB"))).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Realtime:/ })).not.toBeInTheDocument();
   });
 
   it("labels TinyASR packs as realtime", () => {
@@ -218,6 +197,7 @@ describe("local delivery labels", () => {
     list({ ...cohere, update_size: 887_095_296 });
     expect(screen.getByText(facts("Batch · 14 languages · 887 MB"))).toBeInTheDocument();
     expect(screen.queryByText(facts("Realtime · 14 languages · 887 MB"))).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Batch:/ })).not.toBeInTheDocument();
   });
 
   it("labels Nano as Batch while the Nano Metal pilot serves", () => {

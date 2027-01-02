@@ -50,6 +50,21 @@ describe("useRealtimeWords active source", () => {
     mocks.invoke.mockReset().mockResolvedValue(capabilities(true));
   });
 
+  it("stays loading until the first capability answer", async () => {
+    let resolveCapabilities!: (value: ActiveStreamCapabilities) => void;
+    mocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCapabilities = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useRealtimeWords("parakeet", "tdt"));
+    expect(result.current.isLoading).toBe(true);
+    await act(async () => resolveCapabilities(capabilities(true)));
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.streams).toBe(true);
+  });
+
   it("refreshes on remote selection and deselection without local model changes", async () => {
     const { result, unmount } = renderHook(() => useRealtimeWords("parakeet", "tdt"));
     await waitFor(() => expect(result.current.realtimeOn).toBe(true));

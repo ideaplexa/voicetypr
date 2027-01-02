@@ -27,7 +27,7 @@ export function islandDestination(action: IslandNavigate): MainNavigate {
     case "choose_mic":
       return { screen: "recording" };
     case "open_agent_note":
-      return { screen: "polish" };
+      return { screen: "recording" };
   }
 }
 

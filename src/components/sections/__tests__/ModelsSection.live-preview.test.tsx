@@ -219,21 +219,37 @@ describe("ModelsSection per-model options", () => {
     expect(screen.queryByRole("switch", { name: "Live preview" })).not.toBeInTheDocument();
   });
 
-  it("hides Realtime words when the model does not stream", async () => {
+  it("shows a batch-only note in place of the control when the model does not stream", async () => {
     renderSection();
-    await expandAdvanced();
-    await screen.findByTestId("model-options");
-    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("get_active_stream_capabilities", undefined));
-    expect(screen.queryByRole("switch", { name: "Realtime words" })).not.toBeInTheDocument();
+    expect(await screen.findByText("Batch only")).toBeInTheDocument();
+    expect(screen.getByText("This model transcribes after you finish speaking.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Realtime" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Batch" })).not.toBeInTheDocument();
   });
 
-  it("shows Realtime words without opening Advanced when the model streams", async () => {
+  it("shows the Realtime/Batch control without opening Advanced when the model streams", async () => {
     mockCapabilities = makeCapabilities(true);
     renderSection();
 
-    expect(await screen.findByRole("switch", { name: "Realtime words" })).toBeEnabled();
+    const realtime = await screen.findByRole("button", { name: "Realtime" });
+    expect(realtime).toBeEnabled();
+    expect(realtime).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Batch" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("language-selection")).toHaveTextContent("every language");
-    expect(screen.getByText("Transcribe while you talk, so final text arrives faster.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Transcribes after you finish speaking for full-sentence context."),
+    ).toBeInTheDocument();
+  });
+
+  it("explains Realtime when Realtime is selected", async () => {
+    mockSettings = { ...mockSettings, transcription_mode: "live_preview" };
+    mockCapabilities = makeCapabilities(true);
+    renderSection();
+
+    expect(await screen.findByRole("button", { name: "Realtime" })).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByText("Transcribes while you speak so words appear sooner."),
+    ).toBeInTheDocument();
   });
 
   it("shows paragraph and filler options by engine and language", async () => {
@@ -289,9 +305,8 @@ describe("ModelsSection per-model options", () => {
   it("activates live preview through the rollback-safe backend command", async () => {
     mockCapabilities = makeCapabilities(true);
     renderSection();
-    await expandAdvanced();
 
-    await userEvent.click(await screen.findByRole("switch", { name: "Realtime words" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Realtime" }));
 
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("activate_live_preview", undefined);
@@ -305,9 +320,8 @@ describe("ModelsSection per-model options", () => {
     mockCapabilities = makeCapabilities(true);
     activateLivePreviewError = new Error("warmup failed");
     renderSection();
-    await expandAdvanced();
 
-    await userEvent.click(await screen.findByRole("switch", { name: "Realtime words" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Realtime" }));
 
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith("warmup failed");
@@ -320,9 +334,8 @@ describe("ModelsSection per-model options", () => {
     mockSettings = { ...mockSettings, transcription_mode: "live_preview" };
     mockCapabilities = makeCapabilities(true);
     renderSection();
-    await expandAdvanced();
 
-    await userEvent.click(await screen.findByRole("switch", { name: "Realtime words" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Batch" }));
 
     await waitFor(() => {
       expect(mocks.updateSettings).toHaveBeenCalledWith({ transcription_mode: "regular" });

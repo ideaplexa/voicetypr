@@ -290,6 +290,22 @@ describe("Recording screen", () => {
     }
   });
 
+  it("keeps the AI dictation prefix in After dictation and saves it", async () => {
+    render(<RecordingSettings />);
+    const afterDictation = screen.getByRole("heading", { name: "After dictation" }).closest("section")!;
+    const toggle = within(afterDictation).getByRole("switch", { name: "Dictation prefix for AI apps" });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_writing_settings", {
+        settings: expect.objectContaining({
+          agent_note: expect.objectContaining({ enabled: true }),
+        }),
+      }),
+    );
+  });
+
   it("preserves each audio feedback setting", () => {
     render(<RecordingSettings />);
     openSoundsCustomize();

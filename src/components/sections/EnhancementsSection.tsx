@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { EnhancementSettings } from "@/components/EnhancementSettings";
-import { AgentNoteSetting } from "@/components/polish/AgentNoteSetting";
 import { EnhancementsHeader } from "@/components/polish/EnhancementsHeader";
 import { EnhancementsProviderModals } from "@/components/polish/EnhancementsProviderModals";
 import { KeepWordsSetting } from "@/components/polish/KeepWordsSetting";
@@ -353,10 +352,7 @@ export function EnhancementsSection() {
               onWritingSettingsChange={handleWritingSettingsChange}
             />
             <section className="overflow-hidden rounded-[14px] border border-border bg-card">
-              <PolishDisclosure
-                title="More options"
-                subtitle="Learned tone, note for AI apps"
-              >
+              <PolishDisclosure title="More options" subtitle="Learned tone">
                 <div className="pt-1">
                   <LearnedToneSetting
                     enabled={settings?.learned_tone_enabled ?? false}
@@ -364,11 +360,6 @@ export function EnhancementsSection() {
                     disabled={providerBlocked}
                     onEnabledChange={(checked) => void Promise.resolve(updateSettings({ learned_tone_enabled: checked }, { publishAfterSave: true }))
                       .catch(() => { toast.error("Couldn’t save the learned tone setting."); })}
-                  />
-                  <AgentNoteSetting
-                    value={writingSettings.agent_note}
-                    disabled={!settingsLoaded}
-                    onChange={handleWritingSettingsChange}
                   />
                 </div>
               </PolishDisclosure>

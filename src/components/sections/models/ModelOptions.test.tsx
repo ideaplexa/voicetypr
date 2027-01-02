@@ -192,7 +192,11 @@ describe("Live streaming opt-ins", () => {
     expect(mocks.updateSettings).toHaveBeenCalledWith({ openai_realtime_streaming: true });
     // Rust emits this once the opt-in is saved.
     act(() => mocks.listeners.get("settings-changed")?.forEach((handler) => handler()));
-    expect(await screen.findByRole("switch", { name: "Realtime words" })).not.toBeChecked();
+    expect(await screen.findByRole("button", { name: "Realtime" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByRole("button", { name: "Batch" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("keeps Gemini Live off until explicitly selected", async () => {

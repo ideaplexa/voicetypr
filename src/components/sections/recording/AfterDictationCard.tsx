@@ -1,7 +1,10 @@
+import { useEffect } from "react";
 import { ChevronDown } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SettingsCard } from "@/components/settings/settings-ui";
 import { useSettings } from "@/contexts/SettingsContext";
+import { useWritingSettings } from "@/state/writingSettings";
+import { AgentNoteSetting } from "./AgentNoteSetting";
 import { AudioFeedbackDetailRows } from "./AudioFeedbackCard";
 import {
   AutoPasteRow,
@@ -26,6 +29,15 @@ function soundSummary(settings: {
 
 export function AfterDictationCard() {
   const { settings } = useSettings();
+  const writing = useWritingSettings((state) => state.settings);
+  const writingLoaded = useWritingSettings((state) => state.loaded);
+  const loadWriting = useWritingSettings((state) => state.load);
+  const updateWriting = useWritingSettings((state) => state.update);
+
+  useEffect(() => {
+    if (!writingLoaded) void loadWriting();
+  }, [writingLoaded, loadWriting]);
+
   if (!settings) return null;
   const summary = soundSummary(settings);
 
@@ -34,6 +46,7 @@ export function AfterDictationCard() {
       <AutoPasteRow />
       <ClipboardRetainRow />
       <PauseMediaRow />
+      <AgentNoteSetting value={writing.agent_note} disabled={!writingLoaded} onChange={updateWriting} />
       <Collapsible>
         <div className="flex flex-col items-start gap-3 border-t border-border py-3 sm:flex-row sm:items-center sm:gap-5">
           <div className="min-w-0 max-w-[440px]">
