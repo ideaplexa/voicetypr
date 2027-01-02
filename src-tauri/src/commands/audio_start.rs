@@ -136,6 +136,7 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
 pub(super) struct CaptureSetup<'a> {
     pub config: &'a RecordingConfig,
     pub preview: &'a PreviewSettings,
+    pub plan: &'a AudioRoutingPlan,
     pub path: &'a Path,
     pub microphone: Option<String>,
     pub route: route::TakeRoute,
@@ -228,6 +229,25 @@ pub(super) fn construct(
                         setup.generation,
                         display,
                     ),
+                    "parakeet" if setup.plan.live_cross_engine() => preview::cross::sink_factory(
+                        app,
+                        config,
+                        setup.plan,
+                        (tap, engine, setup.preview.live),
+                        setup.generation,
+                        display.clone(),
+                    )
+                    .or_else(|| {
+                        build_parakeet_stream_sink_factory(
+                            app,
+                            config,
+                            tap,
+                            engine,
+                            setup.preview.live,
+                            setup.generation,
+                            display,
+                        )
+                    }),
                     "parakeet" => build_parakeet_stream_sink_factory(
                         app,
                         config,

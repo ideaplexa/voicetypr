@@ -230,13 +230,6 @@ impl SettingsPatch {
                 settings.allow_cli_dictation,
             );
         }
-        if self.auto_router_v2_reroute_enabled.is_some() {
-            set(
-                &mut changes,
-                "auto_router_v2_reroute_enabled",
-                settings.auto_router_v2_reroute_enabled,
-            );
-        }
         if self.auto_paste_transcription.is_some() {
             set(
                 &mut changes,

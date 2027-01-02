@@ -147,7 +147,6 @@ pub(super) async fn run_router_plan(
                 "downloaded_models": downloaded,
                 "cloud_providers_with_keys": cloud_ids,
                 "cloud_allowed": cloud_allowed,
-                "auto_router_v2_reroute_enabled": settings.auto_router_v2_reroute_enabled,
             },
             "plan": plan,
         });

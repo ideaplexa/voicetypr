@@ -23,6 +23,37 @@ pub(crate) trait PreviewEngine: Send + 'static {
     fn decode(&mut self, samples: &[f32], stopped: &(dyn Fn() -> bool + Sync)) -> Option<Output>;
 }
 
+pub(crate) use planner::Partial as StreamPartial;
+
+/// The bounded sliding-window planner used by the Windows ONNX preview and
+/// the cross-engine Parakeet stream adapter. Windows stay bounded to
+/// `MAX_WINDOW`; committed words only advance once three passes agree.
+pub(crate) struct StreamPlanner(Planner);
+
+impl StreamPlanner {
+    pub(crate) fn new() -> Self {
+        Self(Planner::default())
+    }
+    pub(crate) fn push(&mut self, samples: &[f32]) {
+        self.0.push(samples);
+    }
+    pub(crate) fn due(&self) -> bool {
+        self.0.due()
+    }
+    pub(crate) fn window(&self) -> &[f32] {
+        self.0.window()
+    }
+    pub(crate) fn skipped(&mut self) {
+        self.0.skipped();
+    }
+    pub(crate) fn rest_after(&mut self, cost: std::time::Duration) {
+        self.0.rest_after(cost);
+    }
+    pub(crate) fn apply(&mut self, output: &Output) -> Option<StreamPartial> {
+        self.0.apply(output)
+    }
+}
+
 /// A pass on the loaded slot, only while nothing else wants the engine. Lock
 /// order matches the final decode: engine, then load gate; the gate covers
 /// admission only.

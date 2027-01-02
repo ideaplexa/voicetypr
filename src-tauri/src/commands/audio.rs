@@ -30,6 +30,7 @@ use crate::parakeet::messages::{ParakeetStreamConfig, ParakeetStreamEngine};
 use crate::parakeet::sidecar::ParakeetStreamHandle;
 use crate::parakeet::ParakeetManager;
 use crate::provider_capabilities::ProviderEngine;
+use crate::recognition::audio_routing::AudioRoutingPlan;
 use crate::recording::finalizer::TakeFinalizer;
 use crate::recording::take::TakeId;
 use crate::remote::client::{
@@ -76,8 +77,6 @@ pub fn cleanup_media_pause_on_exit() {
 
 #[path = "audio_cloud_ws.rs"]
 mod cloud_ws;
-#[path = "audio_router_v2.rs"]
-mod router_v2;
 pub(crate) use cloud_ws::discard_cloud_final;
 use cloud_ws::take_cloud_ws_final;
 #[cfg(test)]
@@ -94,6 +93,8 @@ use preview::{
     parakeet_preview_sink_eligible, parakeet_stream_engine_for_install,
     parakeet_stream_engine_for_model,
 };
+#[path = "audio_plan.rs"]
+mod audio_plan;
 #[path = "audio_config.rs"]
 mod config;
 #[path = "audio_history.rs"]

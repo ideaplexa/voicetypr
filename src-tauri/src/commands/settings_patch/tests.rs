@@ -70,34 +70,6 @@ fn a_full_patch_covers_every_bulk_settings_field() {
 }
 
 #[test]
-fn auto_router_v2_reroute_defaults_off_and_persists() {
-    let (app, root) = mock_app();
-    let store = app.store("settings").unwrap();
-    assert!(!Settings::default().auto_router_v2_reroute_enabled);
-    assert!(!crate::settings_store::snapshot(app.handle(), &store).auto_router_v2_reroute_enabled);
-
-    let enabled = Settings {
-        auto_router_v2_reroute_enabled: true,
-        ..Settings::default()
-    };
-    let keys = vec!["auto_router_v2_reroute_enabled".to_string()];
-    let patch = SettingsPatch::from_settings(&enabled, Some(&keys));
-    let mut effective = Settings::default();
-    patch.apply_to(&mut effective);
-    let changes = patch.store_changes(&store, &effective, &PatchWriteContext::quick());
-    assert_eq!(
-        operation(&changes, "auto_router_v2_reroute_enabled"),
-        Some(&Some(json!(true)))
-    );
-    super::apply_store_changes(&store, changes);
-    store.save().unwrap();
-    assert!(crate::settings_store::snapshot(app.handle(), &store).auto_router_v2_reroute_enabled);
-    let disk: Value =
-        serde_json::from_slice(&std::fs::read(root.path().join("settings")).unwrap()).unwrap();
-    assert_eq!(disk["auto_router_v2_reroute_enabled"], json!(true));
-}
-
-#[test]
 fn a_targeted_patch_ignores_stale_unrelated_payload_fields() {
     let (app, _root) = mock_app();
     let store = app.store("settings").unwrap();

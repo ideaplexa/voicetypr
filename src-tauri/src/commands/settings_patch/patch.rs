@@ -93,7 +93,6 @@ settings_patch_fields! {
     pause_media_during_recording: bool,
     allow_cli_dictation: bool,
     allow_agent_audio_access: bool,
-    auto_router_v2_reroute_enabled: bool,
     auto_paste_transcription: bool,
     sharing_port: Option<u16>,
     save_recordings: bool,

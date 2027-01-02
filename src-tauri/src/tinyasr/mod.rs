@@ -1,6 +1,7 @@
 //! One desktop engine selection. A pack is chosen per request from the
 //! installed languages, so changing packs never rewrites the user's model.
 pub mod catalog;
+pub(crate) mod detect;
 pub mod engine;
 pub(crate) mod live;
 pub mod manager;

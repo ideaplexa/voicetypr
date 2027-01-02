@@ -16,6 +16,7 @@ mod detector;
 mod lru;
 
 pub(crate) use detector::Detector;
+pub(crate) use detector::LanguageLock;
 use detector::{auto_candidates, candidate_writes_english};
 #[cfg(test)]
 use detector::{locked_candidate, select_auto_language};
@@ -107,6 +108,12 @@ impl TinyAsrEngine {
     pub fn shutdown(&mut self) {
         self.closed = true;
         self.unload();
+    }
+
+    /// The token tripped when the loaded packs are unloaded. A cross-engine
+    /// live session shares it so unloading ends that session too.
+    pub(crate) fn revocation(&self) -> Arc<AtomicBool> {
+        self.revoked.clone()
     }
 
     /// Drops cached packs down to `keep` (most recently used kept), returning

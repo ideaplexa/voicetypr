@@ -1,9 +1,5 @@
 use crate::recognition::router::{Choice, Evidence, Reason};
 
-/// Takes longer than this are never redecoded automatically. The bound also
-/// keeps an opted-in reroute small beside the recorder stop budget.
-pub const REROUTE_MAX_AUDIO_MS: u64 = 30_000;
-
 /// Where a planned engine would execute. Remote is part of the transport seam
 /// for LAN/relay nodes; router v2 never picks one as an automatic alternate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -61,7 +57,7 @@ pub enum MultiLanguagePlan {
         spoken: Vec<String>,
     },
     /// The primary engine is kept for its normal strengths, with ready
-    /// alternates available only for a bounded mismatch retry.
+    /// local/cloud alternates recorded for coverage planning.
     PrimaryWithAlternates {
         primary: PlannedEngine,
         alternates: Vec<PlannedEngine>,
@@ -69,47 +65,19 @@ pub enum MultiLanguagePlan {
     },
 }
 
-/// Static reason codes only. They must never carry transcript text, audio,
-/// paths, window titles or other user content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RerouteReason {
-    LanguageMismatch,
-    ScriptMismatch,
-}
-
-impl RerouteReason {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::LanguageMismatch => "language_mismatch",
-            Self::ScriptMismatch => "script_mismatch",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "decision", rename_all = "snake_case")]
-pub enum RerouteDecision {
-    Keep,
-    Reroute {
-        target: PlannedEngine,
-        reason: RerouteReason,
-        /// The explicit spoken language that matched the mismatch evidence.
-        /// This is metadata needed to execute the target, never transcript text.
-        language: String,
-    },
-}
-
-impl RerouteDecision {
-    pub fn reroute(&self) -> Option<(&PlannedEngine, RerouteReason, &str)> {
-        match self {
-            Self::Reroute {
-                target,
-                reason,
-                language,
-            } => Some((target, *reason, language)),
-            Self::Keep => None,
-        }
+/// The automatic compute boundary. `bound` is the destination captured when
+/// the take started. Local takes may use only local compute; cloud takes may
+/// use cloud compute only when cloud was allowed for that take. Remote/unknown
+/// takes are fail-closed.
+pub fn automatic_target_allowed(
+    bound: ComputeTarget,
+    target: &PlannedEngine,
+    cloud_allowed: bool,
+) -> bool {
+    match target.compute {
+        ComputeTarget::Local => bound == ComputeTarget::Local,
+        ComputeTarget::Cloud => bound == ComputeTarget::Cloud && cloud_allowed,
+        ComputeTarget::Remote => false,
     }
 }
 

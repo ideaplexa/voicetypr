@@ -508,7 +508,7 @@ pub(in crate::commands::audio) async fn stop_take_with_action(
         return Ok(String::new());
     }
     let engine_selection_for_task = engine_selection;
-    let router_v2_config = config.clone();
+    let recording_config = config.clone();
     let selected_model_name_for_task = engine_selection_for_task.failed_history_model().to_string();
     let speech_evidence_attempt_for_task = speech_evidence_attempt;
     // Spawn and track the transcription task
@@ -529,7 +529,7 @@ pub(in crate::commands::audio) async fn stop_take_with_action(
             transcription_job,
             whisper_pcm,
             stop_requested,
-            router_v2_config,
+            recording_config,
             command_take,
             selected_model_name: selected_model_name_for_task,
         }),

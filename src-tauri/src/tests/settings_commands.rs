@@ -196,7 +196,6 @@ mod tests {
             update_channel: "stable".to_string(),
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
-            auto_router_v2_reroute_enabled: false,
             ..Default::default()
         };
 
@@ -795,7 +794,6 @@ mod tests {
             update_channel: "beta".to_string(),
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
-            auto_router_v2_reroute_enabled: false,
             ..Default::default()
         };
 

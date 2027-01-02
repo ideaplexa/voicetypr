@@ -4,6 +4,10 @@
 //! than the whole recording ends it without a final, and the take decodes its
 //! WAV as if there had been no preview.
 
+mod cross;
+#[cfg(test)]
+#[path = "live/cross_tests.rs"]
+mod cross_tests;
 mod finals;
 mod input;
 mod packs;
@@ -21,6 +25,7 @@ use super::splitter;
 use crate::audio::resampler::StreamingResampler;
 use crate::transcription::stream::TranscriptionStreamEvent;
 
+pub(crate) use cross::{ParakeetChunk, ParakeetStream, ParakeetStreams};
 pub(crate) use finals::{Final, Finals, FINALS};
 use input::Input;
 pub(crate) use packs::Packs;
@@ -50,7 +55,7 @@ const AUTO_MIN_SPEECH: usize = splitter::MIN_STRETCH_SPEECH;
 const AUTO_STEP: usize = splitter::CHECK_STEP;
 const AUTO_MAX: usize = 10 * RATE;
 
-type Emit = Arc<dyn Fn(TranscriptionStreamEvent) + Send + Sync>;
+pub(crate) type Emit = Arc<dyn Fn(TranscriptionStreamEvent) + Send + Sync>;
 /// A quiet language notice for the pill: the code only, never text or audio.
 pub(crate) type LanguageEmit = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -147,6 +152,24 @@ fn open_with(
         message,
         shared,
     })
+}
+
+/// Opens the cross-engine (Parakeet + TinyASR) live worker for one take.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_cross(
+    session_id: u64,
+    requested: &str,
+    plan: crate::recognition::audio_routing::AudioRoutingPlan,
+    packs: Packs,
+    parakeet: impl ParakeetStreams + 'static,
+    format: (u32, u16),
+    emit: Emit,
+    language: LanguageEmit,
+) -> Option<LiveSink> {
+    let abandoned = crate::recording::take::abandoned;
+    cross::open_cross(
+        &FINALS, session_id, requested, plan, packs, parakeet, format, emit, language, abandoned,
+    )
 }
 
 fn log_switch(from: &str, to: &str, switches: usize) {

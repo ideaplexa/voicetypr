@@ -2,6 +2,9 @@
 //! finalizer, capture lease, and completion guard throughout.
 use super::*;
 
+#[path = "audio_stop_front_door.rs"]
+mod front_door;
+
 pub(super) struct MissingEngine {
     pub title: String,
     pub message: String,
@@ -440,7 +443,7 @@ pub(super) async fn recognize(
     path: &Path,
     whisper_pcm: Option<voicetypr_speech::SealedCapture>,
     generation: u64,
-    stop_requested: Instant,
+    _stop_requested: Instant,
     config: &RecordingConfig,
     telemetry: &mut DictationCompletionGuard,
 ) -> Result<TranscriptionResult, TranscriptionFailure> {
@@ -459,6 +462,30 @@ pub(super) async fn recognize(
         return lan::transcribe_live(app, server_id, server, job, path, generation).await;
     }
 
+    let plan = front_door::take_plan(app, engine, config, generation);
+    if plan.live_cross_engine() {
+        if let Some(result) =
+            front_door::take_cross_live_final(app, engine, job, path, generation, &plan).await
+        {
+            return result;
+        }
+    }
+    let job = match front_door::pre_decode(
+        app,
+        engine,
+        job,
+        path,
+        whisper_pcm.as_ref(),
+        generation,
+        config,
+        &plan,
+    )
+    .await
+    {
+        front_door::PreDecode::Continue(job) => job,
+        front_door::PreDecode::Done(result) => return result,
+    };
+
     let mut ws_text = None;
     if let ActiveEngineSelection::Cloud { provider, .. } = engine {
         if provider.can_stream() && job.task == crate::transcription::TranscriptionTask::Transcribe
@@ -475,12 +502,12 @@ pub(super) async fn recognize(
             ws_text = ws_final;
         }
     }
-    let primary = cloud_ws::resolve_or_upload(job, ws_text, async || {
+    cloud_ws::resolve_or_upload(&job, ws_text, async || {
         let audio = TranscriptionAudio::desktop(path.to_owned(), whisper_pcm.clone());
         let request = build_desktop_transcription_request(
             app,
             engine,
-            job,
+            &job,
             audio,
             &config.spoken_languages,
             generation,
@@ -489,18 +516,6 @@ pub(super) async fn recognize(
             .await
             .map_err(desktop_failure_from_transcription_error)
     })
-    .await;
-    super::router_v2::apply(
-        app,
-        engine,
-        job,
-        path,
-        whisper_pcm,
-        generation,
-        stop_requested,
-        config,
-        primary,
-    )
     .await
 }
 
@@ -517,9 +532,9 @@ pub(super) fn finish_decode(
         return;
     }
     if let Ok(result) = result {
-        // Router v2 can deliver a bounded retry on another engine. The decode
-        // journey and aggregate dictation facts belong to the engine that
-        // actually produced the accepted transcript, not to the primary try.
+        // Front-door routing can bind another engine or language to the
+        // accepted transcript. The decode journey and aggregate dictation facts
+        // belong to the engine that actually produced it.
         if let Some(kind) = dictation_engine_kind_from_id(&result.engine) {
             journey.set_engine(kind);
             telemetry.facts.engine = kind;
