@@ -98,7 +98,7 @@ async fn a_live_final_matches_the_batch_decode() {
         let settings = WritingSettings::default();
         let began = Instant::now();
         let (text, spoken) = batch
-            .decode(&dir, &pcm, &language, &settings, &cancel)
+            .decode(&dir, &pcm, &language, &[], &settings, &cancel)
             .unwrap();
         // The first decode also loads the pack.
         if take > 0 {
@@ -106,7 +106,7 @@ async fn a_live_final_matches_the_batch_decode() {
         }
         let batch_words = words(&text);
 
-        let packs = Packs::new(dir.clone(), WritingSettings::default);
+        let packs = Packs::new(dir.clone(), Vec::new(), WritingSettings::default);
         let (take, emit) = (take as u64 + 1, Arc::new(|_| {}));
         let mut sink =
             open_with(&finals, take, &language, packs, (16_000, 1), emit, |_| true).unwrap();
@@ -131,7 +131,7 @@ async fn a_live_final_matches_the_batch_decode() {
             }
             None => {
                 fallbacks += 1;
-                let decoded = batch.decode(&dir, &pcm, &language, &settings, &cancel);
+                let decoded = batch.decode(&dir, &pcm, &language, &[], &settings, &cancel);
                 words(&decoded.unwrap().0)
             }
         };

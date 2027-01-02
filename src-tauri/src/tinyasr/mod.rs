@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod engine;
 pub(crate) mod live;
 pub mod manager;
+mod splitter;
 
 #[cfg(test)]
 mod tests {

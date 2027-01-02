@@ -20,8 +20,8 @@ pub(crate) static FINALS: LazyLock<Finals> = LazyLock::new(Finals::default);
 pub(crate) struct Final {
     pub text: String,
     pub language: String,
-    /// The dictionary phrases the session was biased with.
-    pub phrases: Vec<String>,
+    /// The dictionary phrases each language was biased with (sorted).
+    pub phrases: Vec<(String, Vec<String>)>,
     /// Tripped when the pack behind this session is unloaded.
     pub revoked: Arc<AtomicBool>,
 }
@@ -105,7 +105,10 @@ impl Finals {
         };
         result.ok().filter(|heard| {
             !heard.revoked.load(Ordering::SeqCst)
-                && sorted(heard.phrases.clone()) == sorted(phrases(&heard.language))
+                && heard
+                    .phrases
+                    .iter()
+                    .all(|(language, used)| sorted(phrases(language)) == *used)
         })
     }
 

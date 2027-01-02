@@ -40,6 +40,7 @@ pub(super) async fn run(
         .spoken_language
         .clone()
         .unwrap_or_else(|| "auto".into());
+    let spoken_languages = request.spoken_languages.clone();
     let token = request.cancellation.clone();
     let turn = engine_priority::held();
     let start = Instant::now();
@@ -84,7 +85,14 @@ pub(super) async fn run(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| invalid)?;
         let mut engine = engine::lock();
-        let (text, language) = engine.decode(&dir, &samples, &language, &vocabulary, &token)?;
+        let (text, language) = engine.decode(
+            &dir,
+            &samples,
+            &language,
+            &spoken_languages,
+            &vocabulary,
+            &token,
+        )?;
         engine.note_decode_generation(generation);
         Ok::<_, &'static str>((text, language, samples.len() as u64 / 16))
     })

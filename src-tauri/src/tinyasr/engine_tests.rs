@@ -1,5 +1,10 @@
 use super::*;
 use crate::writing::CustomWord;
+
+fn cands(codes: &[&str]) -> Vec<String> {
+    codes.iter().map(|code| (*code).to_owned()).collect()
+}
+
 #[test]
 fn dictionary_context_phrases_respect_language_and_enabled() {
     let word = |name: &str, enabled: bool, language: &str| CustomWord {
@@ -18,36 +23,100 @@ fn dictionary_context_phrases_respect_language_and_enabled() {
     };
     assert_eq!(context_phrases(&settings, "en"), ["Voicetypr"]);
 }
-#[test]
-fn context_score_default_and_banglish_lid_confidence_guard() {
-    assert_eq!(std::hint::black_box(DEFAULT_CONTEXT_SCORE), 1.8);
-    assert_eq!(std::hint::black_box(MIN_AUTO_LID_PROB), 0.55);
 
-    let cands = ["en", "ru", "uk", "bn"];
-    // High-confidence detection (>= 0.55) routes directly to detected language.
+#[test]
+fn relative_share_lock_and_writes_english_tie_break() {
+    assert_eq!(std::hint::black_box(DEFAULT_CONTEXT_SCORE), 1.8);
+    assert_eq!(std::hint::black_box(splitter::LOCK_SHARE), 0.95);
+
+    // 95% relative share locks even when another language was used last.
+    let en_bn = cands(&["en", "bn"]);
+    assert_eq!(
+        locked_candidate(&en_bn, Some(("en".into(), 0.95))),
+        Some("en".into())
+    );
+    assert_eq!(locked_candidate(&en_bn, Some(("en".into(), 0.94))), None);
     assert_eq!(
         select_auto_language(
-            &cands,
+            &en_bn,
             Some("bn"),
-            Some(("en".into(), 0.91)),
-            &[("en", 0.91)]
+            Some(("en".into(), 0.95)),
+            &[("en", 0.95), ("bn", 0.05)]
         ),
         "en"
     );
+
+    // Uncertain English leans to a pack that can also write English.
     assert_eq!(
         select_auto_language(
-            &cands,
-            Some("en"),
-            Some(("bn".into(), 0.55)),
-            &[("bn", 0.55)]
+            &en_bn,
+            None,
+            Some(("en".into(), 0.88)),
+            &[("en", 0.88), ("bn", 0.12)]
         ),
         "bn"
     );
-    // Low-confidence English with ONLY `en-ru-uk` or `en-es-it-pt` installed MUST retain `"en"`
-    // (never misrouting cold-start English @ 0.54 to Russian or Spanish!).
     assert_eq!(
         select_auto_language(
-            &["en", "ru", "uk"],
+            &en_bn,
+            Some("en"),
+            Some(("en".into(), 0.88)),
+            &[("en", 0.88), ("bn", 0.12)]
+        ),
+        "bn"
+    );
+    let en_hi = cands(&["en", "hi"]);
+    assert_eq!(
+        select_auto_language(
+            &en_hi,
+            None,
+            Some(("en".into(), 0.88)),
+            &[("en", 0.88), ("hi", 0.12)]
+        ),
+        "hi"
+    );
+    // A weak hint below the fallback floor keeps English.
+    assert_eq!(
+        select_auto_language(
+            &en_bn,
+            None,
+            Some(("en".into(), 0.92)),
+            &[("en", 0.92), ("bn", 0.08)]
+        ),
+        "en"
+    );
+
+    // German and Arabic packs do not write English: uncertain stays English
+    // (or the previous language).
+    for other in ["de", "ar"] {
+        let candidates = cands(&["en", other]);
+        assert_eq!(
+            select_auto_language(
+                &candidates,
+                None,
+                Some(("en".into(), 0.88)),
+                &[("en", 0.88), (other, 0.12)]
+            ),
+            "en",
+            "{other}"
+        );
+        assert_eq!(
+            select_auto_language(
+                &candidates,
+                Some(other),
+                Some(("en".into(), 0.88)),
+                &[("en", 0.88), (other, 0.12)]
+            ),
+            other,
+            "{other}"
+        );
+    }
+
+    // Low-confidence English with only `en-ru-uk` or `en-es-it-pt` installed
+    // keeps English (never misrouting to Russian or Spanish).
+    assert_eq!(
+        select_auto_language(
+            &cands(&["en", "ru", "uk"]),
             None,
             Some(("en".into(), 0.54)),
             &[("en", 0.54), ("ru", 0.25)]
@@ -56,44 +125,105 @@ fn context_score_default_and_banglish_lid_confidence_guard() {
     );
     assert_eq!(
         select_auto_language(
-            &["en", "es", "it", "pt"],
+            &cands(&["en", "es", "it", "pt"]),
             None,
             Some(("en".into(), 0.54)),
             &[("en", 0.54), ("es", 0.22)]
         ),
         "en"
     );
-    // Even with `bn` installed, low-confidence English without Bengali in top-3 retains `"en"`.
+    // Low-confidence Banglish (en 0.36 with bn heard) routes to Bangla.
     assert_eq!(
         select_auto_language(
-            &["bn", "en"],
+            &en_bn,
             None,
-            Some(("en".into(), 0.54)),
-            &[("en", 0.54), ("other", 0.44)]
-        ),
-        "en"
-    );
-    // Low-confidence Banglish code-switching (`("en", 0.3586)` with `"bn"` in top-3 @ 0.34) routes to `"bn"`,
-    // and an active prior `"bn"` take also stays `"bn"` on low-confidence input.
-    assert_eq!(
-        select_auto_language(
-            &cands,
-            Some("bn"),
-            Some(("en".into(), 0.3586)),
-            &[("en", 0.3586), ("other", 0.40)]
+            Some(("en".into(), 0.36)),
+            &[("en", 0.36), ("bn", 0.34)]
         ),
         "bn"
     );
     assert_eq!(
         select_auto_language(
-            &["en", "bn"],
-            None,
-            Some(("en".into(), 0.3586)),
-            &[("en", 0.3586), ("bn", 0.34)]
+            &cands(&["en", "ru", "uk", "bn"]),
+            Some("bn"),
+            Some(("en".into(), 0.36)),
+            &[("en", 0.36), ("other", 0.40)]
         ),
         "bn"
     );
 }
+
+#[test]
+fn declared_languages_restrict_candidates_and_keep_uninstalled_ones() {
+    // en-ru-uk is installed, but the user declared only en and bn: ru/uk never
+    // become LID candidates.
+    assert_eq!(
+        auto_candidates(
+            &["en", "ru", "uk", "bn"],
+            &["en".to_owned(), "bn".to_owned()]
+        ),
+        ["en", "bn"]
+    );
+    // A ticked language with no installed pack stays a candidate.
+    assert_eq!(
+        auto_candidates(&["en", "bn"], &["en".to_owned(), "hi".to_owned()]),
+        ["en", "hi"]
+    );
+    // Without declared languages, installed packs decide.
+    assert_eq!(
+        auto_candidates(&["en", "ru", "uk"], &[]),
+        ["en", "ru", "uk"]
+    );
+    // "auto" is never a candidate.
+    assert_eq!(
+        auto_candidates(&["en"], &["auto".to_owned(), "bn".to_owned()]),
+        ["bn"]
+    );
+    assert_eq!(auto_candidates(&["en"], &["auto".to_owned()]), ["en"]);
+}
+
+#[test]
+fn lru_cache_keeps_two_packs_and_evicts_the_least_recently_used() {
+    let mut lru = Lru::new(2);
+    assert_eq!(lru.insert("a", 1u32), None);
+    assert_eq!(lru.insert("b", 2), None);
+    assert_eq!(lru.len(), 2);
+    // Touching a makes b the least recently used.
+    assert_eq!(lru.touch(&"a"), Some(&1));
+    assert_eq!(lru.insert("c", 3), Some(("b", 2)));
+    assert_eq!(lru.len(), 2);
+    assert_eq!(lru.touch(&"b"), None);
+    assert_eq!(lru.touch(&"a"), Some(&1));
+    assert_eq!(lru.touch(&"c"), Some(&3));
+    // Re-inserting an existing pack replaces it without eviction.
+    assert_eq!(lru.insert("a", 10), None);
+    assert_eq!(lru.touch(&"a"), Some(&10));
+    assert_eq!(lru.len(), 2);
+}
+
+#[test]
+fn memory_pressure_drops_two_packs_to_one_then_none() {
+    let mut lru = Lru::new(2);
+    lru.insert("a", 1u32);
+    lru.insert("b", 2);
+    assert_eq!(lru.retain_recent(1), 1);
+    assert_eq!(lru.len(), 1);
+    // The most recently used pack survives.
+    assert_eq!(lru.touch(&"a"), None);
+    assert_eq!(lru.touch(&"b"), Some(&2));
+    assert_eq!(lru.retain_recent(0), 1);
+    assert!(lru.is_empty());
+    // A pressure pass never keeps more than the capacity.
+    let mut lru = Lru::new(2);
+    lru.insert("a", 1u32);
+    assert_eq!(lru.retain_recent(2), 0);
+    assert_eq!(lru.len(), 1);
+    // The engine exposes the same drop path; nothing loaded drops nothing.
+    let mut engine = TinyAsrEngine::default();
+    assert_eq!(engine.evict_packs(1), 0);
+    assert_eq!(engine.evict_packs(0), 0);
+}
+
 #[test]
 fn cancelled_or_failed_decode_never_overwrites_last_language() {
     let dir = tempfile::tempdir().unwrap();
@@ -107,6 +237,7 @@ fn cancelled_or_failed_decode_never_overwrites_last_language() {
             dir.path(),
             &[0.1; 16000],
             "en",
+            &[],
             &Default::default(),
             &CancellationToken::new()
         )
@@ -121,6 +252,7 @@ fn cancelled_or_failed_decode_never_overwrites_last_language() {
             dir.path(),
             &[0.1; 16000],
             "en",
+            &[],
             &Default::default(),
             &cancelled
         ),
@@ -196,6 +328,7 @@ fn cancelled_or_failed_decode_never_overwrites_last_language() {
     );
     assert_eq!(engine.last_language.as_deref(), Some("en"));
 }
+
 #[test]
 fn unloading_ends_live_sessions_but_not_the_ones_after_it() {
     let mut engine = TinyAsrEngine::default();
@@ -210,10 +343,11 @@ fn unloading_ends_live_sessions_but_not_the_ones_after_it() {
         Some("Transcription cancelled")
     );
     assert_eq!(
-        engine.detector(dir.path()).err(),
+        engine.detector(dir.path(), &[]).err(),
         Some("Transcription cancelled")
     );
 }
+
 #[test]
 fn remember_language_ignores_unloaded_and_superseded_takes() {
     let mut engine = TinyAsrEngine::default();
@@ -231,6 +365,7 @@ fn remember_language_ignores_unloaded_and_superseded_takes() {
     engine.remember_language("bn".into(), &live_token, 7);
     assert_eq!(engine.last_language, None);
 }
+
 #[test]
 fn missing_pack_never_populates_cache() {
     let dir = tempfile::tempdir().unwrap();
@@ -240,6 +375,7 @@ fn missing_pack_never_populates_cache() {
             dir.path(),
             &[0.0; 16000],
             "bn",
+            &[],
             &Default::default(),
             &CancellationToken::new()
         )
@@ -250,13 +386,15 @@ fn missing_pack_never_populates_cache() {
             dir.path(),
             &[],
             "bn",
+            &[],
             &Default::default(),
             &CancellationToken::new()
         ),
         Err("Transcription cancelled")
     );
-    assert!(engine.resident.is_none() && engine.lid.is_none());
+    assert!(engine.resident.is_empty() && engine.lid.is_none() && engine.vad.is_none());
 }
+
 /// Run with TINYASR_FIXTURES pointing at the pinned compressed bn, en-es-it-pt,
 /// VAD and LID files plus a 16 kHz mono English speech sample.wav.
 #[test]
@@ -286,7 +424,14 @@ fn real_pack_lifecycle() {
     let cancel = CancellationToken::new();
     for code in ["bn", "en", "auto"] {
         let (text, language) = engine
-            .decode(temp.path(), &samples, code, &Default::default(), &cancel)
+            .decode(
+                temp.path(),
+                &samples,
+                code,
+                &[],
+                &Default::default(),
+                &cancel,
+            )
             .unwrap();
         if code != "bn" {
             assert_eq!(language, "en");
@@ -294,7 +439,8 @@ fn real_pack_lifecycle() {
         }
     }
     assert!(engine.lid.is_some());
-    assert_eq!(engine.resident.as_ref().unwrap().0, "en-es-it-pt");
+    assert!(!engine.resident.is_empty());
+    assert_eq!(engine.resident.entries.last().unwrap().0, "en-es-it-pt");
     engine.unload();
-    assert!(engine.resident.is_none() && engine.lid.is_none());
+    assert!(engine.resident.is_empty() && engine.lid.is_none() && engine.vad.is_none());
 }

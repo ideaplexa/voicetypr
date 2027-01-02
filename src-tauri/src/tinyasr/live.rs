@@ -16,6 +16,7 @@ use tinyasr::{Event, Options, Session};
 use tokio::sync::oneshot;
 
 use super::engine::{self, context_phrases, Detector, BEAM, DEFAULT_CONTEXT_SCORE};
+use super::splitter::{self, PauseSplitter, Speech, SplitEvent};
 use crate::audio::normalizer::peak_normalization_gain;
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink};
@@ -39,10 +40,9 @@ const MAX_BEHIND: usize = 30;
 /// measured, the session then drops words the batch decode still hears.
 const QUIETEST: f32 = 0.002;
 
-/// An `auto` take is checked every second, needs this much speech, and keeps
-/// its preview only if the language is known by the last one.
-const AUTO_STEP: usize = RATE;
-const AUTO_SPEECH: usize = 2 * RATE;
+/// An `auto` take is checked every 0.25 s from 1.0 s of speech, and keeps its
+/// preview only if the language is known by the last check (10 s).
+const AUTO_STEP: usize = splitter::CHECK_STEP;
 const AUTO_MAX: usize = 10 * RATE;
 
 type Emit = Arc<dyn Fn(TranscriptionStreamEvent) + Send + Sync>;
@@ -70,8 +70,13 @@ trait Decoder {
     fn revocation(&self) -> Arc<AtomicBool>;
 }
 
+/// Language detection for a held stretch, lent beside the decoder.
+trait LanguageId {
+    fn lock(&self, heard: &[f32]) -> Result<Option<String>, &'static str>;
+}
+
 /// A session borrows its models, so it is lent to `stream` instead of returned.
-type Stream<'a> = &'a mut dyn FnMut(&mut dyn Decoder, Vec<String>);
+type Stream<'a> = &'a mut dyn FnMut(&mut dyn Decoder, &mut dyn LanguageId, Vec<String>);
 
 trait Recognizer: Send + 'static {
     /// The language of an `auto` take; `None` to hear more, which it may not
@@ -79,6 +84,9 @@ trait Recognizer: Send + 'static {
     fn language(&mut self, heard: &[f32], last: bool) -> Result<Option<String>, &'static str>;
     /// Runs `stream` on a session, with the dictionary phrases it was given.
     fn open(&mut self, language: &str, stream: Stream<'_>) -> Result<(), &'static str>;
+    /// Speech detector for pause-boundary switching; `None` when the take
+    /// cannot switch languages (one candidate, or an explicit language).
+    fn speech(&mut self) -> Option<Box<dyn Speech>>;
 }
 
 /// The installed packs, through the shared engine.
@@ -86,17 +94,20 @@ pub(crate) struct Packs {
     pub dir: PathBuf,
     /// Read on the worker: it may wait for the take's start app.
     pub vocabulary: Box<dyn Fn() -> WritingSettings + Send>,
+    spoken_languages: Vec<String>,
     detector: Option<Detector>,
 }
 
 impl Packs {
     pub(crate) fn new(
         dir: PathBuf,
+        spoken_languages: Vec<String>,
         vocabulary: impl Fn() -> WritingSettings + Send + 'static,
     ) -> Self {
         Self {
             dir,
             vocabulary: Box::new(vocabulary),
+            spoken_languages,
             detector: None,
         }
     }
@@ -122,27 +133,28 @@ impl Decoder for PackSession<'_> {
     }
 }
 
+struct PacksLid<'a> {
+    detector: Option<&'a Detector>,
+}
+
+impl LanguageId for PacksLid<'_> {
+    fn lock(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
+        Ok(self.detector.and_then(|detector| detector.lock(heard)))
+    }
+}
+
 impl Recognizer for Packs {
     fn language(&mut self, heard: &[f32], _last: bool) -> Result<Option<String>, &'static str> {
         if self.detector.is_none() {
-            self.detector = Some(engine::lock().detector(&self.dir)?);
+            self.detector = Some(engine::lock().detector(&self.dir, &self.spoken_languages)?);
         }
-        let Some(detector) = &self.detector else {
-            return Ok(None);
-        };
-        if let Some(only) = detector.only() {
-            return Ok(Some(only.to_owned()));
-        }
-        if heard.is_empty() || detector.speech(heard) < AUTO_SPEECH {
-            return Ok(None);
-        }
-        // Only commit an auto-detected language live when LID is confident;
-        // an uncertain prefix stays on full-recording batch LID at stop.
-        Ok(detector.confident(heard))
+        Ok(self
+            .detector
+            .as_ref()
+            .and_then(|detector| detector.lock(heard)))
     }
 
     fn open(&mut self, language: &str, stream: Stream<'_>) -> Result<(), &'static str> {
-        self.detector = None;
         let loaded = engine::lock().load(&self.dir, language)?;
         let phrases = context_phrases(&(self.vocabulary)(), language);
         let options = Options {
@@ -156,8 +168,21 @@ impl Recognizer for Packs {
             session.set_context_phrases(&phrases, DEFAULT_CONTEXT_SCORE);
         }
         let revoked = loaded.revoked;
-        stream(&mut PackSession { session, revoked }, phrases);
+        let mut lid = PacksLid {
+            detector: self.detector.as_ref(),
+        };
+        stream(&mut PackSession { session, revoked }, &mut lid, phrases);
         Ok(())
+    }
+
+    fn speech(&mut self) -> Option<Box<dyn Speech>> {
+        if self.detector.is_none() {
+            self.detector = engine::lock()
+                .detector(&self.dir, &self.spoken_languages)
+                .ok();
+        }
+        let vad = self.detector.as_ref()?.vad()?;
+        Some(Box::new(splitter::Silero::new(vad)))
     }
 }
 
@@ -451,6 +476,142 @@ fn mono(samples: &[i16], channels: usize) -> Vec<f32> {
         .collect()
 }
 
+/// What one take accumulates across language stretches.
+#[derive(Default)]
+struct TakeState {
+    /// Committed text shown to the pill, only ever appended.
+    committed: String,
+    /// Finalized stretch texts (rewritten or committed), joined.
+    final_text: String,
+    /// Voiced samples per language, for the take's reported language.
+    speech: Vec<(String, usize)>,
+    /// Dictionary phrases used per language (sorted), for `FINALS`.
+    phrases: Vec<(String, Vec<String>)>,
+    /// First loaded pack's revocation token; every pack in a take shares it.
+    revoked: Option<Arc<AtomicBool>>,
+    switches: usize,
+}
+
+impl TakeState {
+    fn add_speech(&mut self, language: &str, samples: usize) {
+        if samples == 0 {
+            return;
+        }
+        if let Some((_, total)) = self.speech.iter_mut().find(|(l, _)| l == language) {
+            *total += samples;
+        } else {
+            self.speech.push((language.to_owned(), samples));
+        }
+    }
+    fn dominant(&self, fallback: &str) -> String {
+        self.speech
+            .iter()
+            .max_by_key(|(_, samples)| *samples)
+            .map_or_else(|| fallback.to_owned(), |(language, _)| language.clone())
+    }
+    fn record_phrases(&mut self, language: &str, phrases: &[String]) {
+        if self.phrases.iter().any(|(l, _)| l == language) {
+            return;
+        }
+        let mut sorted = phrases.to_vec();
+        sorted.sort();
+        self.phrases.push((language.to_owned(), sorted));
+    }
+}
+
+/// Audio held from a pause onward while the next stretch's language is decided.
+struct Hold {
+    /// Sample where the held audio starts (the pause's beginning).
+    start: usize,
+    /// Audio from the pause onward.
+    audio: Vec<f32>,
+    /// Next voiced-sample count at which to check LID.
+    next_check: usize,
+}
+
+/// Raw audio not yet seen by the splitter: the audio held back by `listen`
+/// first, then the rest of the take, in 512-sample slices.
+struct Raw {
+    held: Vec<f32>,
+    held_at: usize,
+    chunk: Vec<f32>,
+    chunk_at: usize,
+    buf: Vec<f32>,
+    eof: bool,
+}
+
+impl Raw {
+    fn new(held: Vec<f32>) -> Self {
+        Self {
+            held,
+            held_at: 0,
+            chunk: Vec::new(),
+            chunk_at: 0,
+            buf: Vec::with_capacity(splitter::CHUNK),
+            eof: false,
+        }
+    }
+
+    fn next<'a>(&'a mut self, input: &mut Input) -> Result<Option<&'a [f32]>, End> {
+        self.buf.clear();
+        while self.buf.len() < splitter::CHUNK {
+            if self.held_at < self.held.len() {
+                let take = (splitter::CHUNK - self.buf.len()).min(self.held.len() - self.held_at);
+                self.buf
+                    .extend_from_slice(&self.held[self.held_at..self.held_at + take]);
+                self.held_at += take;
+                continue;
+            }
+            if self.chunk_at < self.chunk.len() {
+                let take = (splitter::CHUNK - self.buf.len()).min(self.chunk.len() - self.chunk_at);
+                self.buf
+                    .extend_from_slice(&self.chunk[self.chunk_at..self.chunk_at + take]);
+                self.chunk_at += take;
+                continue;
+            }
+            if self.eof {
+                break;
+            }
+            match input.next()? {
+                Some(audio) => {
+                    self.chunk = audio;
+                    self.chunk_at = 0;
+                }
+                None => {
+                    self.eof = true;
+                    break;
+                }
+            }
+        }
+        if self.buf.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(&self.buf))
+        }
+    }
+}
+
+struct Live {
+    raw: Raw,
+    splitter: PauseSplitter,
+    hold: Option<Hold>,
+    take: TakeState,
+    /// The last samples fed to the current decoder, to seed a pause's replay.
+    fed_tail: Vec<f32>,
+    /// Reused splitter event buffer.
+    events: Vec<SplitEvent>,
+}
+
+enum SessionOutcome {
+    Done,
+    Switch {
+        language: String,
+        /// Audio from the pause onward, already heard by the splitter, to
+        /// replay into the next pack.
+        replay: Vec<f32>,
+    },
+}
+
 struct Worker {
     input: Input,
     requested: String,
@@ -474,19 +635,96 @@ impl Worker {
         } else {
             (self.requested.clone(), Vec::new())
         };
-        let mut result = Err(End::Stopped);
+        let speech = if self.requested == "auto" {
+            recognizer.speech()
+        } else {
+            None
+        };
+        match speech {
+            None => self.recognize_single(recognizer, language, held),
+            Some(speech) => self.recognize_multi(recognizer, language, held, speech),
+        }
+    }
+
+    fn recognize_single(
+        &mut self,
+        recognizer: &mut impl Recognizer,
+        language: String,
+        held: Vec<f32>,
+    ) -> Result<Final, End> {
+        let mut result: Result<Final, End> = Err(End::Stopped);
         recognizer
-            .open(&language, &mut |decoder, phrases| {
+            .open(&language, &mut |decoder, _lid, phrases| {
                 let revoked = decoder.revocation();
-                result = self.stream(decoder, &held).map(|text| Final {
+                let mut sorted = phrases;
+                sorted.sort();
+                result = self.stream_single(decoder, &held).map(|text| Final {
                     text,
                     language: language.clone(),
-                    phrases,
+                    phrases: vec![(language.clone(), sorted)],
                     revoked,
                 });
             })
             .map_err(End::Failed)?;
         result
+    }
+
+    fn recognize_multi(
+        &mut self,
+        recognizer: &mut impl Recognizer,
+        mut language: String,
+        held: Vec<f32>,
+        speech: Box<dyn Speech>,
+    ) -> Result<Final, End> {
+        let mut live = Live {
+            raw: Raw::new(held),
+            splitter: PauseSplitter::new(speech),
+            hold: None,
+            take: TakeState::default(),
+            fed_tail: Vec::new(),
+            events: Vec::new(),
+        };
+        let mut replay: Option<Vec<f32>> = None;
+        loop {
+            let mut result: Result<SessionOutcome, End> = Err(End::Stopped);
+            let current = language.clone();
+            recognizer
+                .open(&current, &mut |decoder, lid, phrases| {
+                    result = self.stream_session(
+                        decoder,
+                        lid,
+                        &mut live,
+                        &current,
+                        phrases,
+                        replay.take(),
+                    );
+                })
+                .map_err(End::Failed)?;
+            match result? {
+                SessionOutcome::Done => break,
+                SessionOutcome::Switch {
+                    language: next,
+                    replay: audio,
+                } => {
+                    language = next;
+                    replay = Some(audio);
+                }
+            }
+        }
+        let dominant = live.take.dominant(&language);
+        log::info!(
+            "TinyASR live auto: language={dominant} switches={}",
+            live.take.switches
+        );
+        Ok(Final {
+            text: live.take.final_text.trim().to_owned(),
+            language: dominant,
+            phrases: live.take.phrases,
+            revoked: live
+                .take
+                .revoked
+                .unwrap_or_else(|| Arc::new(AtomicBool::new(false))),
+        })
     }
 
     /// Holds the audio back until its language is known.
@@ -498,6 +736,10 @@ impl Worker {
                 let heard = &held[..next_check];
                 let last = next_check >= AUTO_MAX;
                 if let Some(language) = recognizer.language(heard, last).map_err(End::Failed)? {
+                    log::info!(
+                        "TinyASR auto lock: language={language} held_ms={}",
+                        held.len() * 1000 / RATE
+                    );
                     return Ok((language, held));
                 }
                 if last {
@@ -513,7 +755,8 @@ impl Worker {
         }
     }
 
-    fn stream(&mut self, decoder: &mut dyn Decoder, held: &[f32]) -> Result<String, End> {
+    /// One language for the whole take (explicit language or a single candidate).
+    fn stream_single(&mut self, decoder: &mut dyn Decoder, held: &[f32]) -> Result<String, End> {
         let mut transcript = Transcript::default();
         transcript.apply(decoder.push(&[0.0; LEAD]));
         for audio in held.chunks(STEP) {
@@ -552,6 +795,361 @@ impl Worker {
         }
         Ok(())
     }
+
+    fn stream_session(
+        &mut self,
+        decoder: &mut dyn Decoder,
+        lid: &mut dyn LanguageId,
+        live: &mut Live,
+        language: &str,
+        phrases: Vec<String>,
+        replay: Option<Vec<f32>>,
+    ) -> Result<SessionOutcome, End> {
+        let revoked = decoder.revocation();
+        match &live.take.revoked {
+            None => live.take.revoked = Some(revoked.clone()),
+            Some(first) if !Arc::ptr_eq(first, &revoked) || revoked.load(Ordering::SeqCst) => {
+                return Err(End::Failed("the pack was unloaded"));
+            }
+            Some(_) => {}
+        }
+        if revoked.load(Ordering::SeqCst) {
+            return Err(End::Failed("the pack was unloaded"));
+        }
+        live.take.record_phrases(language, &phrases);
+
+        let mut transcript = Transcript::default();
+        let mut committed_len = 0usize;
+        self.push_audio(
+            decoder,
+            &mut transcript,
+            &mut committed_len,
+            &mut live.take,
+            &mut live.fed_tail,
+            &[0.0; LEAD],
+        )?;
+        if let Some(replay) = replay {
+            self.push_audio(
+                decoder,
+                &mut transcript,
+                &mut committed_len,
+                &mut live.take,
+                &mut live.fed_tail,
+                &replay,
+            )?;
+        }
+
+        loop {
+            if self.shared.stopped() {
+                return Err(End::Stopped);
+            }
+            if decoder.revoked() {
+                return Err(End::Failed("the pack was unloaded"));
+            }
+            let mut buf = [0.0f32; splitter::CHUNK];
+            let n = match live.raw.next(&mut self.input)? {
+                None => break,
+                Some(slice) => {
+                    let n = slice.len();
+                    buf[..n].copy_from_slice(slice);
+                    n
+                }
+            };
+            if let Some(outcome) = self.process_chunk(
+                decoder,
+                lid,
+                live,
+                language,
+                &mut transcript,
+                &mut committed_len,
+                &buf[..n],
+            )? {
+                return Ok(outcome);
+            }
+        }
+
+        // End of audio: resolve any held stretch before finishing.
+        if let Some(hold) = live.hold.take() {
+            let locked = if live.splitter.current_speech() >= splitter::MIN_STRETCH_SPEECH {
+                lid.lock(&hold.audio).map_err(End::Failed)?
+            } else {
+                None
+            };
+            if let Some(next) = locked.filter(|next| next != language) {
+                let text = self.finish_session(
+                    decoder,
+                    &mut transcript,
+                    &mut committed_len,
+                    &mut live.take,
+                )?;
+                engine::join_text(&mut live.take.final_text, &text);
+                live.take.switches += 1;
+                log_switch(language, &next, live.take.switches);
+                // The new session's end-of-audio counts this stretch's speech.
+                return Ok(SessionOutcome::Switch {
+                    language: next,
+                    replay: hold.audio,
+                });
+            }
+            self.push_audio(
+                decoder,
+                &mut transcript,
+                &mut committed_len,
+                &mut live.take,
+                &mut live.fed_tail,
+                &hold.audio,
+            )?;
+        }
+        live.take
+            .add_speech(language, live.splitter.current_speech());
+        let text =
+            self.finish_session(decoder, &mut transcript, &mut committed_len, &mut live.take)?;
+        engine::join_text(&mut live.take.final_text, &text);
+        Ok(SessionOutcome::Done)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn process_chunk(
+        &mut self,
+        decoder: &mut dyn Decoder,
+        lid: &mut dyn LanguageId,
+        live: &mut Live,
+        language: &str,
+        transcript: &mut Transcript,
+        committed_len: &mut usize,
+        chunk: &[f32],
+    ) -> Result<Option<SessionOutcome>, End> {
+        if self.shared.stopped() {
+            return Err(End::Stopped);
+        }
+        if decoder.revoked() {
+            return Err(End::Failed("the pack was unloaded"));
+        }
+
+        // Append to an existing hold before the splitter sees this chunk, so an
+        // `Ended` event can split the held stretch from the following pause.
+        if let Some(hold) = live.hold.as_mut() {
+            hold.audio.extend_from_slice(chunk);
+        }
+
+        live.events.clear();
+        live.splitter.feed(chunk, &mut live.events);
+        let pos = live.splitter.pos();
+        let n = chunk.len();
+        let event_count = live.events.len();
+        let mut handled = false;
+
+        for index in 0..event_count {
+            let SplitEvent::Ended(stretch) = live.events[index] else {
+                continue;
+            };
+            if let Some(mut hold) = live.hold.take() {
+                // The held stretch ended at this pause.
+                let split_at = stretch.end.saturating_sub(hold.start).min(hold.audio.len());
+                let pause_audio = hold.audio.split_off(split_at);
+                let stretch_audio = hold.audio;
+                let locked = if stretch.speech >= splitter::MIN_STRETCH_SPEECH {
+                    lid.lock(&stretch_audio).map_err(End::Failed)?
+                } else {
+                    None
+                };
+                if let Some(next) = locked.as_deref().filter(|next| *next != language) {
+                    let text =
+                        self.finish_session(decoder, transcript, committed_len, &mut live.take)?;
+                    engine::join_text(&mut live.take.final_text, &text);
+                    live.take.add_speech(next, stretch.speech);
+                    live.take.switches += 1;
+                    log_switch(language, next, live.take.switches);
+                    live.hold = Some(Hold {
+                        start: stretch.end,
+                        audio: pause_audio,
+                        next_check: splitter::MIN_STRETCH_SPEECH,
+                    });
+                    return Ok(Some(SessionOutcome::Switch {
+                        language: next.to_owned(),
+                        replay: stretch_audio,
+                    }));
+                }
+                live.take.add_speech(language, stretch.speech);
+                self.push_audio(
+                    decoder,
+                    transcript,
+                    committed_len,
+                    &mut live.take,
+                    &mut live.fed_tail,
+                    &stretch_audio,
+                )?;
+                self.push_audio(
+                    decoder,
+                    transcript,
+                    committed_len,
+                    &mut live.take,
+                    &mut live.fed_tail,
+                    &pause_audio,
+                )?;
+                live.hold = Some(Hold {
+                    start: stretch.end,
+                    audio: pause_audio,
+                    next_check: splitter::MIN_STRETCH_SPEECH,
+                });
+                handled = true;
+            } else {
+                // A pause just got confirmed: hold the next stretch, seeded
+                // with the pause audio from `stretch.end` to now.
+                live.take.add_speech(language, stretch.speech);
+                let already = pos.saturating_sub(n).saturating_sub(stretch.end);
+                let mut audio = Vec::with_capacity(already + n);
+                if already > 0 {
+                    let take = already.min(live.fed_tail.len());
+                    audio.extend_from_slice(&live.fed_tail[live.fed_tail.len() - take..]);
+                }
+                audio.extend_from_slice(chunk);
+                live.hold = Some(Hold {
+                    start: stretch.end,
+                    audio,
+                    next_check: splitter::MIN_STRETCH_SPEECH,
+                });
+                handled = true;
+            }
+        }
+        if handled {
+            return Ok(None);
+        }
+
+        let check = live.hold.as_ref().is_some_and(|hold| {
+            !live.splitter.is_paused() && live.splitter.current_speech() >= hold.next_check
+        });
+        if check {
+            let speech = live.splitter.current_speech();
+            let locked = lid
+                .lock(&live.hold.as_ref().expect("checked").audio)
+                .map_err(End::Failed)?;
+            match locked {
+                Some(next) if next != language => {
+                    let hold = live.hold.take().expect("checked");
+                    let text =
+                        self.finish_session(decoder, transcript, committed_len, &mut live.take)?;
+                    engine::join_text(&mut live.take.final_text, &text);
+                    live.take.switches += 1;
+                    log_switch(language, &next, live.take.switches);
+                    // The new session counts this stretch's speech when it ends.
+                    return Ok(Some(SessionOutcome::Switch {
+                        language: next,
+                        replay: hold.audio,
+                    }));
+                }
+                Some(_) => {
+                    let hold = live.hold.take().expect("checked");
+                    self.push_audio(
+                        decoder,
+                        transcript,
+                        committed_len,
+                        &mut live.take,
+                        &mut live.fed_tail,
+                        &hold.audio,
+                    )?;
+                }
+                None if speech >= AUTO_MAX => {
+                    // Still unsure after 10 s of speech: stay on the current language.
+                    let hold = live.hold.take().expect("checked");
+                    self.push_audio(
+                        decoder,
+                        transcript,
+                        committed_len,
+                        &mut live.take,
+                        &mut live.fed_tail,
+                        &hold.audio,
+                    )?;
+                }
+                None => {
+                    live.hold.as_mut().expect("checked").next_check += splitter::CHECK_STEP;
+                }
+            }
+        } else if live.hold.is_none() {
+            self.push_audio(
+                decoder,
+                transcript,
+                committed_len,
+                &mut live.take,
+                &mut live.fed_tail,
+                chunk,
+            )?;
+        }
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_audio(
+        &mut self,
+        decoder: &mut dyn Decoder,
+        transcript: &mut Transcript,
+        committed_len: &mut usize,
+        take: &mut TakeState,
+        fed_tail: &mut Vec<f32>,
+        audio: &[f32],
+    ) -> Result<(), End> {
+        const TAIL: usize = splitter::MIN_PAUSE + 2 * splitter::CHUNK;
+        fed_tail.extend_from_slice(audio);
+        if fed_tail.len() > TAIL {
+            let drop = fed_tail.len() - TAIL;
+            fed_tail.drain(..drop);
+        }
+        for chunk in audio.chunks(STEP) {
+            if self.shared.stopped() {
+                return Err(End::Stopped);
+            }
+            if decoder.revoked() {
+                return Err(End::Failed("the pack was unloaded"));
+            }
+            let changed = transcript.apply(decoder.push(chunk));
+            let new_len = transcript.committed.len();
+            if new_len > *committed_len {
+                take.committed
+                    .push_str(&transcript.committed[*committed_len..]);
+                *committed_len = new_len;
+            }
+            if changed {
+                self.shared
+                    .settled
+                    .store(!take.committed.is_empty(), Ordering::SeqCst);
+                self.shared.publish(&take.committed, &transcript.tentative);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_session(
+        &mut self,
+        decoder: &mut dyn Decoder,
+        transcript: &mut Transcript,
+        committed_len: &mut usize,
+        take: &mut TakeState,
+    ) -> Result<String, End> {
+        if self.shared.stopped() {
+            return Err(End::Stopped);
+        }
+        if decoder.revoked() {
+            return Err(End::Failed("the pack was unloaded"));
+        }
+        transcript.apply(decoder.finish());
+        let new_len = transcript.committed.len();
+        if new_len > *committed_len {
+            take.committed
+                .push_str(&transcript.committed[*committed_len..]);
+            *committed_len = new_len;
+        }
+        if self.shared.stopped() {
+            return Err(End::Stopped);
+        }
+        if decoder.revoked() {
+            return Err(End::Failed("the pack was unloaded"));
+        }
+        Ok(std::mem::take(transcript).into_final())
+    }
+}
+
+fn log_switch(from: &str, to: &str, switches: usize) {
+    log::info!("TinyASR live language switch: from={from} to={to} switches={switches}");
 }
 
 #[cfg(test)]

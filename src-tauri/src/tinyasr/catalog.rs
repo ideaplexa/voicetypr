@@ -28,6 +28,14 @@ pub static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!("catalog.json")).expect("embedded TinyASR catalog")
 });
 
+impl Asset {
+    /// Whether this pack's recognizer can also write English (measured: `bn`
+    /// 19.2% WER, `hi-mr-ur` 12.8%; `fr-de` 72%, `ar` 99.9%).
+    pub fn writes_english(&self) -> bool {
+        matches!(self.id.as_str(), "bn" | "hi-mr-ur")
+    }
+}
+
 pub fn pack(id: &str) -> Result<&'static Asset, &'static str> {
     if (1..=64).contains(&id.len())
         && id
@@ -60,6 +68,11 @@ fn pack_priority(language: &str, pack: &Asset) -> (u8, usize) {
         _ => 0,
     };
     (tier, pack.languages.len())
+}
+
+/// Whether the pack that serves `language` can also write English.
+pub fn writes_english(language: &str) -> bool {
+    matching(language, |_| true).is_some_and(Asset::writes_english)
 }
 
 pub fn matching(language: &str, installed: impl Fn(&Asset) -> bool) -> Option<&'static Asset> {

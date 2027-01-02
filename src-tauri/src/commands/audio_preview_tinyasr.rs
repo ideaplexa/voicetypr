@@ -37,6 +37,7 @@ pub(in crate::commands::audio) fn sink_factory(
         language => language,
     }
     .to_owned();
+    let spoken = config.spoken_languages.clone();
     let app = app.clone();
     Some(Arc::new(move |sample_rate, channels| {
         let gate = Arc::new(Mutex::new(StreamSessionGate::new(recording_generation)));
@@ -49,7 +50,7 @@ pub(in crate::commands::audio) fn sink_factory(
             }
         });
         let vocabulary_app = app.clone();
-        let packs = live::Packs::new(dir.clone(), move || {
+        let packs = live::Packs::new(dir.clone(), spoken.clone(), move || {
             crate::writing::vocabulary_scope::load(&vocabulary_app, Some(recording_generation))
                 .unwrap_or_default()
         });

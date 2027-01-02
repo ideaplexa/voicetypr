@@ -1,6 +1,6 @@
 use super::{
-    catalog::{matching, CATALOG},
-    manager,
+    catalog::{matching, writes_english, CATALOG},
+    manager, splitter,
 };
 use crate::{transcription::request::CancellationToken, writing::WritingSettings};
 use std::{
@@ -10,21 +10,85 @@ use std::{
         Arc, LazyLock, Mutex, MutexGuard,
     },
 };
-use tinyasr::{lid, Models, Transcription};
+use tinyasr::{lid, Models, Transcription, Vad};
 
 pub(crate) const DEFAULT_CONTEXT_SCORE: f32 = 1.8;
-pub(crate) const MIN_AUTO_LID_PROB: f32 = 0.55;
+/// Minimum probability of a `writes_english` candidate in `tinylid`'s top
+/// results for the uncertain EN fallback.
+const MIN_FALLBACK_TOP_PROB: f32 = 0.10;
+/// Packs kept loaded between takes.
+const MAX_RESIDENT: usize = 2;
 
-#[derive(Default)]
 pub struct TinyAsrEngine {
-    resident: Option<(&'static str, Arc<Models>)>,
+    resident: Lru<&'static str, Arc<Models>>,
     last_language: Option<String>,
     last_language_generation: u64,
     lid: Option<Arc<lid::Model>>,
+    vad: Option<Arc<Vad>>,
     closed: bool,
     /// Tripped by [`unload`](TinyAsrEngine::unload), so a live session never
     /// keeps an unloaded pack in memory. Every load after it gets a new one.
     revoked: Arc<AtomicBool>,
+}
+
+impl Default for TinyAsrEngine {
+    fn default() -> Self {
+        Self {
+            resident: Lru::new(MAX_RESIDENT),
+            last_language: None,
+            last_language_generation: 0,
+            lid: None,
+            vad: None,
+            closed: false,
+            revoked: Arc::default(),
+        }
+    }
+}
+
+/// Least-recently-used first, at most `capacity` entries.
+struct Lru<K, V> {
+    entries: Vec<(K, V)>,
+    capacity: usize,
+}
+
+impl<K: PartialEq, V> Lru<K, V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            capacity,
+        }
+    }
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    fn touch(&mut self, key: &K) -> Option<&V> {
+        let index = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(index);
+        self.entries.push(entry);
+        Some(&self.entries.last().expect("just pushed").1)
+    }
+    fn insert(&mut self, key: K, value: V) -> Option<(K, V)> {
+        if let Some(index) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(index);
+        }
+        self.entries.push((key, value));
+        (self.entries.len() > self.capacity).then(|| self.entries.remove(0))
+    }
+    /// Drops the least recently used entries down to `keep`.
+    fn retain_recent(&mut self, keep: usize) -> usize {
+        let drop = self.entries.len().saturating_sub(keep.min(self.capacity));
+        if drop > 0 {
+            self.entries.drain(..drop);
+        }
+        drop
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 /// Beam of the batch decode and of a live session: their text must match.
@@ -37,31 +101,42 @@ pub(super) struct Loaded {
     pub revoked: Arc<AtomicBool>,
 }
 
-/// Chooses the language of an `auto` take among the installed packs' ones.
+/// Chooses the language of an `auto` take among the declared languages.
 pub(super) struct Detector {
-    candidates: Vec<&'static str>,
+    candidates: Vec<String>,
     last_language: Option<String>,
     /// `None` when there is only one candidate.
     lid: Option<Arc<lid::Model>>,
+    vad: Option<Arc<Vad>>,
 }
 
 type Heard<'a> = (Option<(String, f32)>, Vec<(&'a str, f32)>);
 
 impl Detector {
     /// The only language there is to choose.
-    pub fn only(&self) -> Option<&'static str> {
-        self.lid.is_none().then(|| self.candidates[0])
+    pub fn only(&self) -> Option<&str> {
+        self.lid.is_none().then(|| self.candidates[0].as_str())
+    }
+
+    pub fn candidates(&self) -> &[String] {
+        &self.candidates
+    }
+
+    pub fn vad(&self) -> Option<Arc<Vad>> {
+        self.vad.clone()
     }
 
     /// Samples of speech in `audio`.
     pub fn speech(&self, audio: &[f32]) -> usize {
-        let ranges = self.lid.as_ref().and_then(|lid| lid.speech_ranges(audio));
-        ranges.map_or(audio.len(), |r| r.iter().map(|(from, to)| to - from).sum())
+        self.vad
+            .as_ref()
+            .map_or(audio.len(), |vad| splitter::speech_samples(vad, audio))
     }
 
     fn hear(&self, audio: &[f32]) -> Heard<'_> {
+        let candidates: Vec<&str> = self.candidates.iter().map(String::as_str).collect();
         self.lid.as_ref().map_or((None, Vec::new()), |lid| {
-            lid.detect_with_top(audio, &self.candidates, 3, lid::Mode::Fast)
+            lid.detect_with_top(audio, &candidates, 3, lid::Mode::Fast)
         })
     }
 
@@ -71,13 +146,33 @@ impl Detector {
         select_auto_language(&self.candidates, last, detected, &top)
     }
 
-    /// The language only when the model is sure of it.
+    /// The language only when the top candidate holds at least a 95% relative
+    /// share of the declared candidates.
     pub fn confident(&self, audio: &[f32]) -> Option<String> {
-        let (detected, top) = self.hear(audio);
-        let sure = detected
-            .as_ref()
-            .is_some_and(|(_, p)| *p >= MIN_AUTO_LID_PROB);
-        sure.then(|| select_auto_language(&self.candidates, None, detected, &top))
+        let (detected, _) = self.hear(audio);
+        locked_candidate(&self.candidates, detected)
+    }
+
+    /// The language when the audio has at least 1 s of speech and a 95% lock.
+    pub fn lock(&self, audio: &[f32]) -> Option<String> {
+        if let Some(only) = self.only() {
+            return Some(only.to_owned());
+        }
+        if audio.is_empty() || self.speech(audio) < splitter::MIN_STRETCH_SPEECH {
+            return None;
+        }
+        self.confident(audio)
+    }
+
+    /// The top declared candidate and its restricted relative share.
+    pub fn top(&self, audio: &[f32]) -> Option<(String, f32)> {
+        let (detected, _) = self.hear(audio);
+        detected.map(|(code, share)| {
+            let code = match_candidate(&self.candidates, &code)
+                .unwrap_or(code.as_str())
+                .to_owned();
+            (code, share)
+        })
     }
 }
 
@@ -99,62 +194,110 @@ pub(crate) fn context_phrases(settings: &WritingSettings, language: &str) -> Vec
         .collect()
 }
 
-/// Minimum Banglish secondary probability for Bengali in `tinylid` top-3 to override a low-confidence (< 0.55) English result.
-const MIN_BANGLISH_BN_TOP_PROB: f32 = 0.10;
+/// The declared languages, or every installed pack's languages only when none
+/// were declared. Ticked languages without an installed pack stay candidates.
+fn auto_candidates(installed: &[&str], spoken_languages: &[String]) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    for code in spoken_languages {
+        let code = code.trim();
+        if code.is_empty() || code.eq_ignore_ascii_case("auto") {
+            continue;
+        }
+        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(code)) {
+            candidates.push(code.to_owned());
+        }
+    }
+    if !candidates.is_empty() {
+        return candidates;
+    }
+    for code in installed {
+        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(code)) {
+            candidates.push((*code).to_owned());
+        }
+    }
+    candidates
+}
 
-fn match_candidate<'a>(candidates: &[&'a str], code: &str) -> Option<&'a str> {
+fn match_candidate<'a>(candidates: &'a [String], code: &str) -> Option<&'a str> {
     candidates
         .iter()
-        .copied()
+        .map(String::as_str)
         .find(|c| lid::code_allows(c, code))
 }
 
+fn writes_english_fallback(candidates: &[String], top: &[(&str, f32)]) -> Option<String> {
+    top.iter().find_map(|(code, prob)| {
+        if *prob < MIN_FALLBACK_TOP_PROB {
+            return None;
+        }
+        let candidate = match_candidate(candidates, code)?;
+        writes_english(candidate).then(|| candidate.to_owned())
+    })
+}
+
+fn locked_candidate(candidates: &[String], detected: Option<(String, f32)>) -> Option<String> {
+    let (code, share) = detected?;
+    if share < splitter::LOCK_SHARE {
+        return None;
+    }
+    match_candidate(candidates, &code).map(str::to_owned)
+}
+
 fn select_auto_language(
-    candidates: &[&str],
+    candidates: &[String],
     last_language: Option<&str>,
     detected: Option<(String, f32)>,
     top: &[(&str, f32)],
 ) -> String {
-    let first = candidates.first().copied().unwrap_or("en");
-    if let Some((ref det, prob)) = detected {
-        if prob >= MIN_AUTO_LID_PROB {
-            return match_candidate(candidates, det)
-                .unwrap_or(det.as_str())
-                .to_owned();
+    if let Some((det, share)) = detected {
+        let locked = (share >= splitter::LOCK_SHARE)
+            .then(|| match_candidate(candidates, &det))
+            .flatten();
+        if let Some(matched) = locked {
+            return matched.to_owned();
         }
-        // Low-confidence LID (< 0.55):
-        // (a) Prefer the previous successfully decoded language if still eligible.
+        // Uncertain: when English is the top candidate but a pack that also
+        // writes English (`bn`, `hi-mr-ur`) is heard, use that pack. It can
+        // write some English; the English pack cannot write Bangla or Hindi.
+        if det.eq_ignore_ascii_case("en") {
+            if let Some(fallback) = writes_english_fallback(candidates, top) {
+                return fallback;
+            }
+        }
         if let Some(prev) = last_language.and_then(|p| match_candidate(candidates, p)) {
             return prev.to_owned();
         }
-        // (b) Prefer Bengali ONLY if `bn` is installed & eligible AND `bn` appeared in top LID results
-        //     (code-switched Banglish signature, e.g. `en ~0.36`, `bn ~0.34`), never blindly picking `ru`/`es` over `en`!
-        if det.eq_ignore_ascii_case("en") {
-            if let Some(bn) = match_candidate(candidates, "bn") {
-                let bn_heard = top.iter().any(|(lang, p)| {
-                    lid::code_allows("bn", lang) && *p >= MIN_BANGLISH_BN_TOP_PROB
-                });
-                if bn_heard {
-                    return bn.to_owned();
-                }
-            }
-        }
-        // (c) Retain the detected eligible language (e.g. `en-ru-uk` @ 0.54 -> `"en"`, NOT `"ru"`!).
-        if let Some(matched) = match_candidate(candidates, det) {
+        if let Some(matched) = match_candidate(candidates, &det) {
             return matched.to_owned();
         }
     }
     if let Some(prev) = last_language.and_then(|p| match_candidate(candidates, p)) {
         return prev.to_owned();
     }
-    first.to_owned()
+    candidates
+        .first()
+        .map_or_else(|| "en".to_owned(), Clone::clone)
+}
+
+/// Joins two stretches' text with a space unless one side starts or ends with a
+/// line break.
+pub(super) fn join_text(overall: &mut String, piece: &str) {
+    let piece = piece.trim();
+    if piece.is_empty() {
+        return;
+    }
+    if !overall.is_empty() && !overall.ends_with('\n') && !piece.starts_with('\n') {
+        overall.push(' ');
+    }
+    overall.push_str(piece);
 }
 
 impl TinyAsrEngine {
     pub fn unload(&mut self) {
         std::mem::take(&mut self.revoked).store(true, Ordering::SeqCst);
         self.lid = None;
-        self.resident = None;
+        self.vad = None;
+        self.resident.clear();
         self.last_language = None;
         self.last_language_generation = 0;
     }
@@ -162,6 +305,20 @@ impl TinyAsrEngine {
         self.closed = true;
         self.unload();
     }
+
+    /// Drops cached packs down to `keep` (most recently used kept), returning
+    /// how many packs were unloaded. Used by memory-pressure eviction.
+    pub fn evict_packs(&mut self, keep: usize) -> usize {
+        let dropped = self.resident.retain_recent(keep);
+        if dropped > 0 {
+            log::info!(
+                "TinyASR packs unloaded: dropped={dropped} kept={}",
+                self.resident.len()
+            );
+        }
+        dropped
+    }
+
     /// Remembers what an accepted live transcript was spoken in, unless the
     /// pack was unloaded or a newer take has already updated the language.
     pub fn remember_language(
@@ -186,62 +343,133 @@ impl TinyAsrEngine {
         }
     }
 
-    pub(super) fn detector(&mut self, dir: &Path) -> Result<Detector, &'static str> {
+    pub(super) fn detector(
+        &mut self,
+        dir: &Path,
+        spoken_languages: &[String],
+    ) -> Result<Detector, &'static str> {
         if self.closed {
             return Err("Transcription cancelled");
         }
-        let mut candidates: Vec<&'static str> = Vec::new();
-        for code in manager::installed(dir).iter().flat_map(|p| &p.languages) {
-            if !candidates.contains(&code.as_str()) {
-                candidates.push(code);
-            }
-        }
+        let installed = manager::installed(dir);
+        let installed_codes: Vec<&str> = installed
+            .iter()
+            .flat_map(|p| p.languages.iter().map(String::as_str))
+            .collect();
+        let candidates = auto_candidates(&installed_codes, spoken_languages);
         if candidates.is_empty() {
             return Err(MISSING);
         }
-        let lid = if candidates.len() == 1 {
-            None
-        } else if let Some(lid) = &self.lid {
-            Some(lid.clone())
-        } else {
-            let error = "Cannot load TinyASR language detection";
-            let mut lid =
-                lid::Model::from_file(CATALOG.shared.tinylid.path(dir)).map_err(|_| error)?;
-            let vad = std::fs::read(CATALOG.shared.silero_vad.path(dir)).map_err(|_| error)?;
-            lid.set_vad(&vad).map_err(|_| error)?;
-            lid.set_threads(threads());
-            Some(self.lid.insert(Arc::new(lid)).clone())
-        };
+        if candidates.len() == 1 {
+            return Ok(Detector {
+                candidates,
+                last_language: self.last_language.clone(),
+                lid: None,
+                vad: None,
+            });
+        }
+        let error = "Cannot load TinyASR language detection";
+        if self.lid.is_none() || self.vad.is_none() {
+            let bytes = std::fs::read(CATALOG.shared.silero_vad.path(dir)).map_err(|_| error)?;
+            if self.vad.is_none() {
+                let vad = Vad::from_onnx(&bytes).map_err(|_| error)?;
+                self.vad = Some(Arc::new(vad));
+            }
+            if self.lid.is_none() {
+                let mut lid =
+                    lid::Model::from_file(CATALOG.shared.tinylid.path(dir)).map_err(|_| error)?;
+                lid.set_vad(&bytes).map_err(|_| error)?;
+                lid.set_threads(threads());
+                self.lid = Some(Arc::new(lid));
+            }
+        }
         Ok(Detector {
             candidates,
             last_language: self.last_language.clone(),
-            lid,
+            lid: self.lid.clone(),
+            vad: self.vad.clone(),
         })
     }
 
-    /// The pack for `language`, kept loaded for the next take.
+    /// The pack for `language`, kept in the LRU cache for the next take.
     pub(super) fn load(&mut self, dir: &Path, language: &str) -> Result<Loaded, &'static str> {
         if self.closed {
             return Err("Transcription cancelled");
         }
         let available = manager::installed(dir);
-        let pack = matching(language, |p| available.iter().any(|a| a.id == p.id)).ok_or(MISSING)?;
-        let resident = self.resident.take().filter(|(id, _)| *id == pack.id);
+        let Some(pack) = matching(language, |p| available.iter().any(|a| a.id == p.id)) else {
+            log::warn!("TinyASR: no installed pack for language={language}");
+            return Err(MISSING);
+        };
+        let id: &'static str = pack.id.as_str();
+        let resident = self.resident.touch(&id).cloned();
         let models = match resident {
-            Some((_, models)) => models,
+            Some(models) => models,
             None => {
                 let vad = CATALOG.shared.silero_vad.path(dir);
                 let mut models = Models::load_file(pack.path(dir), vad)
                     .map_err(|_| "Cannot load TinyASR pack")?;
                 models.set_threads(threads());
-                Arc::new(models)
+                let models = Arc::new(models);
+                if let Some((evicted, _)) = self.resident.insert(id, models.clone()) {
+                    log::info!("TinyASR pack evicted from cache: id={evicted}");
+                }
+                models
             }
         };
-        self.resident = Some((&pack.id, models.clone()));
         Ok(Loaded {
             models,
             revoked: self.revoked.clone(),
         })
+    }
+
+    /// Warms the detector and the likeliest pack at key-down. Never fails a take.
+    pub fn warm(
+        &mut self,
+        dir: &Path,
+        requested: &str,
+        spoken_languages: &[String],
+    ) -> Result<(), &'static str> {
+        if self.closed {
+            return Err("Transcription cancelled");
+        }
+        if !requested.is_empty() && requested != "auto" {
+            self.load(dir, requested)?;
+            return Ok(());
+        }
+        let detector = self.detector(dir, spoken_languages)?;
+        if let Some(only) = detector.only() {
+            let only = only.to_owned();
+            self.load(dir, &only)?;
+            return Ok(());
+        }
+        let available = manager::installed(dir);
+        let installed = |language: &str| {
+            matching(language, |p| available.iter().any(|a| a.id == p.id)).is_some()
+        };
+        let last = self.last_language.clone();
+        let pick = last
+            .as_deref()
+            .filter(|language| {
+                detector
+                    .candidates()
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(language))
+            })
+            .filter(|language| installed(language))
+            .map(str::to_owned)
+            .or_else(|| {
+                detector
+                    .candidates()
+                    .iter()
+                    .map(String::as_str)
+                    .find(|language| installed(language))
+                    .map(str::to_owned)
+            });
+        if let Some(language) = pick {
+            self.load(dir, &language)?;
+        }
+        Ok(())
     }
 
     pub fn decode(
@@ -249,34 +477,115 @@ impl TinyAsrEngine {
         dir: &Path,
         audio: &[f32],
         requested: &str,
+        spoken_languages: &[String],
         settings: &WritingSettings,
         cancel: &CancellationToken,
     ) -> Result<(String, String), &'static str> {
         if self.closed || cancel.is_cancelled() {
             return Err("Transcription cancelled");
         }
-        let language = if requested == "auto" {
-            let detector = self.detector(dir)?;
-            detector
-                .only()
-                .map_or_else(|| detector.choose(audio), str::to_owned)
-        } else {
-            requested.to_owned()
+        if requested != "auto" {
+            let text = self.transcribe(dir, audio, requested, settings, cancel)?;
+            if !text.is_empty() {
+                self.last_language = Some(requested.to_owned());
+            }
+            return Ok((text, requested.to_owned()));
+        }
+        let detector = self.detector(dir, spoken_languages)?;
+        if let Some(only) = detector.only() {
+            let only = only.to_owned();
+            let text = self.transcribe(dir, audio, &only, settings, cancel)?;
+            if !text.is_empty() {
+                self.last_language = Some(only.clone());
+            }
+            return Ok((text, only));
+        }
+        let initial = detector.choose(audio);
+        let Some(vad) = detector.vad() else {
+            let text = self.transcribe(dir, audio, &initial, settings, cancel)?;
+            if !text.is_empty() {
+                self.last_language = Some(initial.clone());
+            }
+            return Ok((text, initial));
         };
-        let models = self.load(dir, &language)?.models;
-        let mut tr = Transcription::new(&models, &language, BEAM)
+        let stretches = splitter::split(Box::new(splitter::Silero::new(vad)), audio);
+        if stretches.is_empty() {
+            let text = self.transcribe(dir, audio, &initial, settings, cancel)?;
+            if !text.is_empty() {
+                self.last_language = Some(initial.clone());
+            }
+            return Ok((text, initial));
+        }
+        let languages = splitter::stretch_languages(&stretches, &initial, |stretch| {
+            detector.top(&audio[stretch.start..stretch.end])
+        });
+        let mut text = String::new();
+        let mut speech: Vec<(String, usize)> = Vec::new();
+        let mut switches = 0usize;
+        let mut previous: Option<&str> = None;
+        for (stretch, language) in stretches.iter().zip(&languages) {
+            if let Some(prev) = previous.filter(|prev| *prev != language) {
+                switches += 1;
+                log::info!(
+                    "TinyASR stop language switch: from={prev} to={language} switches={switches}"
+                );
+            }
+            previous = Some(language);
+            if let Some((_, total)) = speech.iter_mut().find(|(l, _)| l == language) {
+                *total += stretch.speech;
+            } else {
+                speech.push((language.clone(), stretch.speech));
+            }
+            let piece = self.transcribe(
+                dir,
+                &audio[stretch.start..stretch.end],
+                language,
+                settings,
+                cancel,
+            )?;
+            join_text(&mut text, &piece);
+        }
+        let text = text.trim().to_owned();
+        let dominant = speech
+            .iter()
+            .max_by_key(|(_, samples)| *samples)
+            .map_or_else(|| initial.clone(), |(language, _)| language.clone());
+        if !text.is_empty() {
+            self.last_language = Some(dominant.clone());
+        }
+        log::info!(
+            "TinyASR stop auto: stretches={} switches={switches} language={dominant}",
+            stretches.len()
+        );
+        Ok((text, dominant))
+    }
+
+    fn transcribe(
+        &mut self,
+        dir: &Path,
+        audio: &[f32],
+        language: &str,
+        settings: &WritingSettings,
+        cancel: &CancellationToken,
+    ) -> Result<String, &'static str> {
+        if self.closed || cancel.is_cancelled() {
+            return Err("Transcription cancelled");
+        }
+        let models = self.load(dir, language)?.models;
+        let mut tr = Transcription::new(&models, language, BEAM)
             .map_err(|_| "Unsupported TinyASR language")?;
-        let phrases = context_phrases(settings, &language);
+        let phrases = context_phrases(settings, language);
         if !phrases.is_empty() {
             tr.set_context_phrases(
                 &phrases.iter().map(String::as_str).collect::<Vec<_>>(),
                 DEFAULT_CONTEXT_SCORE,
             );
         }
-        collect_and_commit(
-            &mut self.last_language,
+        let mut last = None;
+        let (text, _) = collect_and_commit(
+            &mut last,
             self.closed,
-            language,
+            language.to_owned(),
             audio,
             cancel,
             |chunk, append| match chunk {
@@ -289,7 +598,8 @@ impl TinyAsrEngine {
                     tr.by_ref().flatten().for_each(append);
                 }
             },
-        )
+        )?;
+        Ok(text)
     }
 }
 

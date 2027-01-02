@@ -14,17 +14,32 @@ fn pressure_protects_active_takes_and_orders_only_idle_candidates() {
         }
         assert_eq!(
             plan(Warning, selected, true).collect::<Vec<_>>(),
-            [Polish, Light, RemoteWhisper, alternate]
+            [Polish, Light, RemoteWhisper, TinyAsr, alternate]
         );
         assert_eq!(
             plan(Critical, selected, true).collect::<Vec<_>>(),
-            [Polish, Light, RemoteWhisper, alternate, main]
+            [Polish, Light, RemoteWhisper, TinyAsr, alternate, main]
         );
     }
     assert_eq!(
         plan(Warning, "soniox", true).collect::<Vec<_>>(),
-        [Polish, Light, RemoteWhisper, Whisper, Parakeet]
+        [Polish, Light, RemoteWhisper, TinyAsr, Whisper, Parakeet]
     );
+}
+
+#[test]
+fn tinyasr_pressure_drops_two_packs_to_one_then_none() {
+    use Cache::TinyAsr;
+    assert_eq!(tinyasr_keep(Pressure::Warning), 1);
+    assert_eq!(tinyasr_keep(Pressure::Critical), 0);
+    for selected in ["whisper", "parakeet", "tinyasr", "soniox"] {
+        for level in [Pressure::Warning, Pressure::Critical] {
+            assert!(
+                plan(level, selected, true).any(|cache| cache == TinyAsr),
+                "{selected} at {level:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -8,6 +8,8 @@ use tinyasr::Word;
 
 const HZ: u32 = 16_000;
 
+type Finish = Box<dyn Fn() -> Vec<Event> + Send>;
+
 fn word(text: &str) -> Word {
     Word {
         text: text.into(),
@@ -34,15 +36,25 @@ type Push = Box<dyn FnMut(usize) -> Vec<Event> + Send>;
 struct Scripted {
     /// Called with the samples heard so far, the lead silence not counted.
     push: Push,
-    finish: Box<dyn Fn() -> Vec<Event> + Send>,
+    finish: Finish,
     /// From this many samples on, an `auto` take's language is clear.
     language_at: usize,
+    /// Pause-switching tests: language from the sign pattern of loud audio.
+    sign_language: bool,
+    /// Pause-switching tests: expose an amplitude-based VAD.
+    speech: bool,
     open: Result<(), &'static str>,
     revoked: Arc<AtomicBool>,
     heard: Arc<AtomicUsize>,
     loudest: Arc<Mutex<f32>>,
     /// Sessions alive now: none may outlive its take.
     alive: Arc<AtomicUsize>,
+    /// The language of the session currently streaming.
+    current: Arc<Mutex<String>>,
+    /// Languages each `open` was called with, in order.
+    opened: Arc<Mutex<Vec<String>>>,
+    /// Samples pushed to each session, in order.
+    session_heard: Arc<Mutex<Vec<usize>>>,
 }
 
 /// Settles one sentence on the first audio, then `wait`s on each push.
@@ -63,11 +75,16 @@ impl Default for Scripted {
             push: settling(Duration::ZERO),
             finish: Box::new(|| vec![Event::Commit(words("the whole take."))]),
             language_at: usize::MAX,
+            sign_language: false,
+            speech: false,
             open: Ok(()),
             revoked: Arc::default(),
             heard: Arc::default(),
             loudest: Arc::default(),
             alive: Arc::default(),
+            current: Arc::default(),
+            opened: Arc::default(),
+            session_heard: Arc::default(),
         }
     }
 }
@@ -92,17 +109,85 @@ impl Decoder for Scripted {
     }
 }
 
+fn scripted_language(heard: &[f32], language_at: usize, sign_language: bool) -> Option<String> {
+    if sign_language {
+        let loud: Vec<f32> = heard.iter().copied().filter(|x| x.abs() > 0.01).collect();
+        if loud.len() < RATE {
+            return None;
+        }
+        let flips = loud
+            .windows(2)
+            .filter(|pair| (pair[0] > 0.0) != (pair[1] > 0.0))
+            .count();
+        let ratio = flips as f32 / loud.len() as f32;
+        return if ratio > 0.9 {
+            Some("en".into())
+        } else if ratio < 0.1 {
+            Some("bn".into())
+        } else {
+            None
+        };
+    }
+    (heard.len() >= language_at).then(|| "bn".into())
+}
+
+struct ScriptedLid {
+    language_at: usize,
+    sign_language: bool,
+}
+
+impl LanguageId for ScriptedLid {
+    fn lock(&self, heard: &[f32]) -> Result<Option<String>, &'static str> {
+        Ok(scripted_language(
+            heard,
+            self.language_at,
+            self.sign_language,
+        ))
+    }
+}
+
+struct AmplitudeSpeech;
+
+impl Speech for AmplitudeSpeech {
+    fn chunk(&mut self, samples: &[f32]) -> f32 {
+        if samples.iter().any(|x| x.abs() > 0.01) {
+            0.9
+        } else {
+            0.0
+        }
+    }
+}
+
 impl Recognizer for Scripted {
     fn language(&mut self, heard: &[f32], _last: bool) -> Result<Option<String>, &'static str> {
-        Ok((heard.len() >= self.language_at).then(|| "bn".into()))
+        Ok(scripted_language(
+            heard,
+            self.language_at,
+            self.sign_language,
+        ))
     }
-    fn open(&mut self, _language: &str, stream: Stream<'_>) -> Result<(), &'static str> {
+    fn open(&mut self, language: &str, stream: Stream<'_>) -> Result<(), &'static str> {
         self.open?;
+        *self.current.lock().unwrap() = language.to_owned();
+        self.opened.lock().unwrap().push(language.to_owned());
+        self.heard.store(0, Ordering::SeqCst);
         let alive = self.alive.clone();
         alive.fetch_add(1, Ordering::SeqCst);
-        stream(self, vec!["Voicetypr".into()]);
+        let mut lid = ScriptedLid {
+            language_at: self.language_at,
+            sign_language: self.sign_language,
+        };
+        stream(self, &mut lid, vec!["Voicetypr".into()]);
+        self.session_heard
+            .lock()
+            .unwrap()
+            .push(self.heard.load(Ordering::SeqCst));
         alive.fetch_sub(1, Ordering::SeqCst);
         Ok(())
+    }
+    fn speech(&mut self) -> Option<Box<dyn Speech>> {
+        self.speech
+            .then(|| Box::new(AmplitudeSpeech) as Box<dyn Speech>)
     }
 }
 
@@ -148,6 +233,32 @@ impl Take {
     fn speak(&mut self, seconds: usize) {
         for _ in 0..seconds * 10 {
             self.sink.send_frame(&[1000; HZ as usize / 10]);
+        }
+    }
+
+    /// Speech with an alternating sign for English and a constant sign for
+    /// Bangla, so the test recognizer can hear a language from the audio.
+    fn speak_signed(&mut self, ms: usize, english: bool) {
+        let samples: Vec<i16> = (0..ms * 16)
+            .map(|i| if english && i % 2 == 1 { -1000 } else { 1000 })
+            .collect();
+        for frame in samples.chunks(HZ as usize / 10) {
+            self.sink.send_frame(frame);
+        }
+    }
+
+    /// A sign pattern with neither clear language (about half sign flips).
+    fn speak_mixed(&mut self, ms: usize) {
+        let pattern = [1000_i16, -1000, 1000, 1000];
+        let samples: Vec<i16> = (0..ms * 16).map(|i| pattern[i % pattern.len()]).collect();
+        for frame in samples.chunks(HZ as usize / 10) {
+            self.sink.send_frame(frame);
+        }
+    }
+
+    fn silence(&mut self, ms: usize) {
+        for _ in 0..ms / 100 {
+            self.sink.send_frame(&[0; HZ as usize / 10]);
         }
     }
 
@@ -576,6 +687,221 @@ async fn unloading_during_or_after_finish_rejects_the_final() {
     take.stop();
     revoked_after.store(true, Ordering::SeqCst);
     assert_eq!(take.result().await, None, "revoked after finish");
+}
+
+fn committing_by_language() -> (Arc<Mutex<String>>, Push, Finish) {
+    let current = Arc::new(Mutex::new(String::new()));
+    let push_current = current.clone();
+    let finish_current = current.clone();
+    let mut emitted = 0usize;
+    let push = Box::new(move |heard: usize| {
+        let language = push_current.lock().unwrap().clone();
+        let want = heard / (RATE / 2);
+        if want > emitted {
+            emitted = want;
+            vec![Event::Commit(words(&format!("{language}-{emitted}")))]
+        } else {
+            Vec::new()
+        }
+    });
+    let finish = Box::new(move || {
+        let language = finish_current.lock().unwrap().clone();
+        vec![Event::Commit(words(&format!("{language}-end")))]
+    });
+    (current, push, finish)
+}
+
+#[tokio::test]
+async fn auto_locks_after_one_second_of_speech() {
+    let (current, push, finish) = committing_by_language();
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let mut take = Take::start(
+        "auto",
+        Scripted {
+            sign_language: true,
+            speech: true,
+            current,
+            opened: opened.clone(),
+            push,
+            finish,
+            ..Default::default()
+        },
+    );
+    take.speak_signed(1_250, true);
+    take.caught_up();
+    take.stop();
+    let result = take
+        .result_for("auto", &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(result.language, "en");
+    assert_eq!(*opened.lock().unwrap(), ["en"]);
+    assert!(result.text.starts_with("en-"), "{}", result.text);
+}
+
+#[tokio::test]
+async fn pause_switch_commits_are_monotonic_and_replay_from_pause() {
+    let (current, push, finish) = committing_by_language();
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let session_heard = Arc::new(Mutex::new(Vec::new()));
+    let mut take = Take::start(
+        "auto",
+        Scripted {
+            sign_language: true,
+            speech: true,
+            current,
+            opened: opened.clone(),
+            session_heard: session_heard.clone(),
+            push,
+            finish,
+            ..Default::default()
+        },
+    );
+    take.speak_signed(1_200, true);
+    take.silence(600);
+    take.speak_signed(2_000, false);
+    take.caught_up();
+    take.stop();
+    let result = take
+        .result_for("auto", &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(*opened.lock().unwrap(), ["en", "bn"]);
+    assert_eq!(result.language, "bn");
+    assert!(result.text.starts_with("en-"), "{}", result.text);
+    assert!(result.text.contains("en-end"), "{}", result.text);
+    assert!(result.text.contains("bn-"), "{}", result.text);
+    assert!(result.text.contains("bn-end"), "{}", result.text);
+    let heard = session_heard.lock().unwrap();
+    assert_eq!(heard.len(), 2);
+    let total = (1_200 + 600 + 2_000) * 16;
+    assert!(
+        heard[0] < total,
+        "first session heard the whole take: {heard:?}"
+    );
+    assert!(
+        heard[1] > 1_000 * 16,
+        "second session did not replay: {heard:?}"
+    );
+    let partials = take.partials();
+    assert!(partials
+        .iter()
+        .any(|(committed, _)| committed.contains("en-")));
+    assert!(partials
+        .iter()
+        .any(|(committed, _)| committed.contains("bn-")));
+    for pair in partials.windows(2) {
+        assert!(StreamSessionGate::assert_committed_monotonic(
+            &pair[0].0, &pair[1].0
+        ));
+    }
+}
+
+#[tokio::test]
+async fn short_stretches_keep_the_current_language() {
+    let (current, push, finish) = committing_by_language();
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let mut take = Take::start(
+        "auto",
+        Scripted {
+            sign_language: true,
+            speech: true,
+            current,
+            opened: opened.clone(),
+            push,
+            finish,
+            ..Default::default()
+        },
+    );
+    take.speak_signed(1_200, true);
+    take.silence(600);
+    take.speak_signed(500, false);
+    take.silence(600);
+    take.caught_up();
+    take.stop();
+    let result = take
+        .result_for("auto", &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(*opened.lock().unwrap(), ["en"]);
+    assert_eq!(result.language, "en");
+    assert!(result.text.starts_with("en-"), "{}", result.text);
+    assert!(!result.text.contains("bn-"), "{}", result.text);
+}
+
+#[tokio::test]
+async fn ambiguous_stretch_stays_on_the_current_language() {
+    let (current, push, finish) = committing_by_language();
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let mut take = Take::start(
+        "auto",
+        Scripted {
+            sign_language: true,
+            speech: true,
+            current,
+            opened: opened.clone(),
+            push,
+            finish,
+            ..Default::default()
+        },
+    );
+    take.speak_signed(1_200, true);
+    take.silence(600);
+    take.speak_mixed(1_500);
+    take.silence(600);
+    take.caught_up();
+    take.stop();
+    let result = take
+        .result_for("auto", &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(*opened.lock().unwrap(), ["en"]);
+    assert_eq!(result.language, "en");
+    assert!(result.text.starts_with("en-"), "{}", result.text);
+    assert!(!result.text.contains("bn-"), "{}", result.text);
+}
+
+#[tokio::test]
+async fn cancelling_after_a_switch_keeps_committed_monotonic() {
+    let (current, push, finish) = committing_by_language();
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let mut take = Take::start(
+        "auto",
+        Scripted {
+            sign_language: true,
+            speech: true,
+            current,
+            opened: opened.clone(),
+            push,
+            finish,
+            ..Default::default()
+        },
+    );
+    take.speak_signed(1_200, true);
+    take.silence(600);
+    take.speak_signed(1_200, false);
+    wait_until(|| opened.lock().unwrap().len() == 2);
+    take.caught_up();
+    take.sink.cancel();
+    let shown = take.shown.lock().unwrap().len();
+    take.speak(1);
+    take.sink.finalize(0);
+    assert_eq!(
+        take.result_for("auto", &CancellationToken::new()).await,
+        None
+    );
+    let partials = take.partials();
+    for pair in partials.windows(2) {
+        assert!(StreamSessionGate::assert_committed_monotonic(
+            &pair[0].0, &pair[1].0
+        ));
+    }
+    let events = take.shown.lock().unwrap();
+    assert_eq!(events.len(), shown);
+    assert!(matches!(
+        events.last(),
+        Some(TranscriptionStreamEvent::Cancelled { .. })
+    ));
 }
 
 #[tokio::test]
