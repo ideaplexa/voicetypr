@@ -113,11 +113,10 @@ pub fn route(facts: &Facts) -> Route {
         if !speaks(engine, model, language) {
             continue;
         }
-        let inaccurate = (model == MULTILINGUAL_SMALL
-            && !small_may_be_auto_selected(facts.machine, language))
-            || (engine == "whisper"
-                && tinyasr_packs.is_some()
-                && !whisper_accurate(language, model));
+        let small_inaccurate =
+            model == MULTILINGUAL_SMALL && !small_may_be_auto_selected(facts.machine, language);
+        let whisper_inaccurate =
+            engine == "whisper" && tinyasr_packs.is_some() && !whisper_accurate(language, model);
         let (reason, evidence) = if too_slow(facts.machine, engine, model) {
             (Reason::TooSlowHere, Evidence::Measured(WINDOWS_LAPTOP))
         } else if small_inaccurate || whisper_inaccurate {

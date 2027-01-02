@@ -290,6 +290,26 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
     #[test]
+    fn lock_contention_does_not_clear_the_pending_language() {
+        assert!(
+            !clears_pending_on_failure(true, CHANGE_BUSY),
+            "a contended change must leave PendingLanguage intact"
+        );
+        assert!(
+            clears_pending_on_failure(true, DOWNLOAD_CANCELLED),
+            "the lock holder clears PendingLanguage on cancel"
+        );
+        assert!(clears_pending_on_failure(
+            true,
+            "Cannot download TinyASR pack"
+        ));
+        assert!(!clears_pending_on_failure(
+            false,
+            "Cannot remove TinyASR files"
+        ));
+    }
+
+    #[test]
     fn shared_files_survive_until_last_pack_removed() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
