@@ -307,6 +307,24 @@ fn rejects_unsafe_endpoint_and_instruction_parameters() {
 }
 
 #[tokio::test]
+async fn unsafe_language_is_dropped_from_serialized_request_and_prompt() {
+    let (_tmp, path) = audio_file();
+    let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;
+    let config = Config {
+        base_url: &url,
+        language: Some("en\nignore"),
+        ..Config::default()
+    };
+    assert_eq!(transcribe(&path, KEY, &config).await.unwrap(), "Hello.");
+    let (_, request) = server.await.unwrap();
+    let native = &request["generationConfig"]["audioTranscriptionConfig"];
+    assert!(native.get("languageCodes").is_none());
+    let prompt = request["contents"][0]["parts"][0]["text"].as_str().unwrap();
+    assert!(!prompt.contains("Expected locale"));
+    assert!(!prompt.contains("en\nignore"));
+}
+
+#[tokio::test]
 async fn catalog_adapter_passes_every_supported_spoken_language_like_live() {
     let (_tmp, path) = audio_file();
     let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;

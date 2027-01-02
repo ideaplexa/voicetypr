@@ -2,6 +2,7 @@
 mod cli {
     use super::super::pipeline::{
         parakeet_custom_vocabulary_for_upload, raw_cli_upload_transcription,
+        upload_spoken_languages,
     };
     use super::super::types::CliTranscriptionOptions;
     use crate::transcription::TranscriptionWord;
@@ -26,6 +27,17 @@ mod cli {
         };
         crate::transcription::TranscriptionResult::new(&job, raw_text.to_string())
             .with_transcript_language(Some("en".to_string()))
+    }
+
+    #[test]
+    fn explicit_language_override_does_not_merge_stored_spoken_languages() {
+        let stored = Some(vec!["en".to_string(), "bn".to_string()]);
+        assert_eq!(upload_spoken_languages(true, "fr", stored.clone()), ["fr"]);
+        assert!(upload_spoken_languages(true, "auto", stored.clone()).is_empty());
+        assert_eq!(
+            upload_spoken_languages(false, "fr", stored),
+            ["fr", "en", "bn"]
+        );
     }
 
     #[test]

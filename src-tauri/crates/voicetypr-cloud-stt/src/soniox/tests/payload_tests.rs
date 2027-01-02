@@ -72,6 +72,30 @@ fn create_payload_uses_selected_model() {
 }
 
 #[test]
+fn language_hints_keep_primary_first_and_strip_region_tags() {
+    let spoken = [
+        "en".to_string(),
+        "zh-CN".to_string(),
+        "pt_BR".to_string(),
+        "auto".to_string(),
+        "xx".to_string(),
+        "fr".to_string(),
+    ];
+    assert_eq!(
+        crate::soniox::language_hints(Some("de"), &spoken),
+        ["de", "en", "zh", "pt", "fr"]
+    );
+    assert_eq!(
+        crate::soniox::language_hints(Some("auto"), &spoken),
+        ["en", "zh", "pt", "fr"]
+    );
+    assert_eq!(
+        crate::soniox::language_hints(None, &spoken),
+        ["en", "zh", "pt", "fr"]
+    );
+}
+
+#[test]
 fn create_payload_includes_all_supported_language_hints_deduped() {
     let payload = build_create_payload(
         "stt-async-v6",
