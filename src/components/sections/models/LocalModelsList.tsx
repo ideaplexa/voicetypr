@@ -98,10 +98,11 @@ export function LocalModelRow({
   const busy = progress !== undefined || verifyingModels.has(name);
   const updateBytes = usable && !busy && model.update_size ? model.update_size : null;
   const update = updateBytes !== null ? formatModelSize(updateBytes) : null;
-  // A smaller replacement (e.g. the 8-bit Turbo over a 1.6 GB f16 file) is a
-  // size swap, not an accuracy upgrade, so the row says what it really does.
+  // A smaller Whisper replacement (e.g. the 8-bit Turbo over a 1.6 GB f16
+  // file) is a size swap, not an accuracy upgrade. Cohere/Parakeet generations
+  // can also be smaller while being more accurate, so keep their update copy.
   const freed =
-    updateBytes !== null && updateBytes < (model.size ?? 0)
+    model.engine === "whisper" && updateBytes !== null && updateBytes < (model.size ?? 0)
       ? formatModelSize((model.size ?? 0) - updateBytes)
       : null;
   const error = downloadErrors[name];

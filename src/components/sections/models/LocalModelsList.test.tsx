@@ -235,6 +235,17 @@ describe("local delivery labels", () => {
     expect(screen.queryByText(facts("Realtime · 14 languages · 887 MB"))).not.toBeInTheDocument();
   });
 
+  it("keeps Cohere Nano's smaller newer generation as an accuracy update", () => {
+    list({
+      ...cohere,
+      size: 529_794_507,
+      update_size: 509_944_000,
+    });
+    expect(screen.getByText("Update available: more accurate, 510 MB")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+    expect(screen.queryByText(/Smaller version available/)).not.toBeInTheDocument();
+  });
+
   it("labels Nano as Batch while the Nano Metal pilot serves", () => {
     list(cohere, { nanoMetalPilot: true });
     expect(screen.getByText(facts("Batch · 14 languages · 887 MB"))).toBeInTheDocument();

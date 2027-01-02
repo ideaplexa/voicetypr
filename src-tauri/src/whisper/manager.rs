@@ -287,9 +287,9 @@ impl WhisperManager {
         self.models.clone()
     }
 
-    /// Catalog entries to show in the model list. On macOS, Whisper small.en is
-    /// hidden unless already downloaded (Parakeet covers that tier); elsewhere
-    /// every entry is listed.
+    /// Catalog entries to show in the model list. On Apple Silicon Macs, Whisper
+    /// small.en is hidden unless already downloaded (Parakeet covers that tier);
+    /// Intel Macs and Windows list every entry.
     pub fn get_listed_models(&self) -> HashMap<String, ModelInfo> {
         self.models
             .iter()

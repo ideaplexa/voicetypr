@@ -58,11 +58,14 @@ pub(super) fn catalog_entry() -> ModelInfo {
     }
 }
 
-/// Points Turbo's entry at the file that serves it: a complete f16 file when one
-/// is installed, otherwise the 8-bit file. Other models are left alone.
+/// Points Turbo's entry at the file that serves it: a complete 8-bit file when
+/// one is installed, otherwise a complete f16 file, otherwise the 8-bit file.
+/// Other models are left alone.
 pub(super) fn resolve(info: &mut ModelInfo, models_dir: &Path) {
     if info.name == TURBO {
-        let file = if F16.is_installed(models_dir) {
+        let file = if Q8.is_installed(models_dir) {
+            &Q8
+        } else if F16.is_installed(models_dir) {
             &F16
         } else {
             &Q8
@@ -81,12 +84,11 @@ pub(super) fn file_name(info: &ModelInfo) -> Option<&'static str> {
 }
 
 /// Bytes of the 8-bit file offered over an installed legacy f16 file. `None`
-/// unless the complete f16 file is the one serving Turbo, so a fresh install
-/// or an already-swapped install is not offered an update.
+/// once the 8-bit file is installed, so a fresh install or a finished swap is
+/// not offered an update.
 pub(super) fn update_size(info: &ModelInfo, models_dir: &Path) -> Option<u64> {
-    // `resolve` prefers a complete f16 file, so it is the active file whenever
-    // present; the 8-bit file is the offer that replaces it.
-    (info.name == TURBO && F16.is_installed(models_dir)).then_some(Q8.size)
+    (info.name == TURBO && !Q8.is_installed(models_dir) && F16.is_installed(models_dir))
+        .then_some(Q8.size)
 }
 
 /// The 8-bit file name, so a download can target it explicitly when swapping.
@@ -128,10 +130,13 @@ pub(super) fn remove_unusable_legacy(info: &ModelInfo, models_dir: &Path) {
 }
 
 /// After the 8-bit file is verified and in place, frees the legacy f16 file it
-/// replaces (and any interrupted f16 download) so `resolve` picks the 8-bit
-/// file. Only runs when `info` is the 8-bit file itself.
+/// replaces (and any interrupted f16 download). Runs whenever the 8-bit file is
+/// installed, so a stale f16 file left by an OS lock is retried on the next
+/// install; failures are logged and `resolve` already prefers the 8-bit file.
 pub(super) fn retire_legacy_after_swap(info: &ModelInfo, models_dir: &Path) {
-    if file_name(info) != Some(Q8.file_name) {
+    let q8_in_place = Q8.is_installed(models_dir)
+        || (file_name(info) == Some(Q8.file_name) && models_dir.join(Q8.file_name).is_file());
+    if !q8_in_place {
         return;
     }
     for name in [F16.file_name, "large-v3-turbo.bin.partial"] {

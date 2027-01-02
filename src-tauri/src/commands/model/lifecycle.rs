@@ -14,7 +14,7 @@ use super::downloads::{
     ModelEngine,
 };
 
-async fn ensure_model_is_not_currently_shared(
+pub(super) async fn ensure_model_is_not_currently_shared(
     app: &AppHandle,
     model_name: &str,
 ) -> Result<(), String> {
@@ -27,7 +27,7 @@ async fn ensure_model_is_not_currently_shared(
     let status = server_manager.lock().await.get_status();
     if status.enabled && status.model_name.as_deref() == Some(model_name) {
         return Err(format!(
-            "Cannot delete model '{}' while it is being shared. Stop network sharing or switch the shared model first.",
+            "Cannot change model '{}' while it is being shared. Stop network sharing or switch the shared model first.",
             model_name
         ));
     }

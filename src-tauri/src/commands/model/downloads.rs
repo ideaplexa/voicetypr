@@ -103,6 +103,24 @@ pub async fn download_model(
             }
         };
 
+    if download_target.engine == ModelEngine::Whisper {
+        let swaps_legacy_turbo = {
+            let manager = whisper_state.read().await;
+            manager.update_size(&model_name).is_some()
+        };
+        if swaps_legacy_turbo {
+            // The swap removes the legacy f16 file the LAN server may have
+            // snapshotted, so refuse while this model is being shared.
+            if let Err(error) =
+                super::lifecycle::ensure_model_is_not_currently_shared(&app, &model_name).await
+            {
+                clear_active_download(&active_downloads, &model_name);
+                super::engine_switch::download_stopped(&app, &model_name);
+                return Err(error);
+            }
+        }
+    }
+
     log::info!("Starting download for model: {}", model_name);
 
     // Monitor system resources at download start

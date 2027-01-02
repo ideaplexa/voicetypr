@@ -109,35 +109,32 @@ fn a_new_turbo_install_downloads_the_8_bit_file() {
 
 #[test]
 fn an_installed_f16_turbo_keeps_working_without_a_new_download() {
-    // With both files present the one the user already had stays in use.
-    for files in [
-        &[(F16_FILE, F16_SIZE)][..],
-        &[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)],
-    ] {
-        let dir = turbo_folder(files);
-        let manager = manager_in(&dir);
-        let f16 = dir.path().join(F16_FILE);
-        let listed = &manager.get_listed_models()["large-v3-turbo"];
-        assert!(listed.downloaded && listed.recommended);
-        assert_eq!(listed.size, F16_SIZE);
-        assert_eq!(manager.get_downloaded_model_names(), ["large-v3-turbo"]);
-        assert_eq!(manager.get_model_path("large-v3-turbo"), Some(f16.clone()));
-        assert_eq!(manager.catalog_size(&f16), Some(F16_SIZE));
-        // A download request re-checks that same file against its own checksum.
-        let (info, path) = manager.get_model_info("large-v3-turbo").unwrap();
-        assert_eq!((info.size, path), (F16_SIZE, f16));
-        assert!(info.sha256.starts_with("1fc70f77"));
-    }
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    let manager = manager_in(&dir);
+    let f16 = dir.path().join(F16_FILE);
+    let listed = &manager.get_listed_models()["large-v3-turbo"];
+    assert!(listed.downloaded && listed.recommended);
+    assert_eq!(listed.size, F16_SIZE);
+    assert_eq!(manager.get_downloaded_model_names(), ["large-v3-turbo"]);
+    assert_eq!(manager.get_model_path("large-v3-turbo"), Some(f16.clone()));
+    assert_eq!(manager.catalog_size(&f16), Some(F16_SIZE));
+    // A download request re-checks that same file against its own checksum.
+    let (info, path) = manager.get_model_info("large-v3-turbo").unwrap();
+    assert_eq!((info.size, path), (F16_SIZE, f16));
+    assert!(info.sha256.starts_with("1fc70f77"));
 }
 
 #[test]
 fn an_installed_8_bit_turbo_resolves_to_its_own_file() {
-    // The leftover of an interrupted f16 download never wins over it.
-    let dir = turbo_folder(&[(Q8_FILE, Q8_SIZE), (F16_FILE, 1_000)]);
-    let manager = manager_in(&dir);
-    let q8 = dir.path().join(Q8_FILE);
-    assert_eq!(manager.get_model_path("large-v3-turbo"), Some(q8.clone()));
-    assert_eq!(manager.catalog_size(&q8), Some(Q8_SIZE));
+    // The 8-bit file wins over an interrupted f16 download and over a complete
+    // legacy f16 file left behind by an OS lock after the swap.
+    for f16_size in [1_000, F16_SIZE] {
+        let dir = turbo_folder(&[(Q8_FILE, Q8_SIZE), (F16_FILE, f16_size)]);
+        let manager = manager_in(&dir);
+        let q8 = dir.path().join(Q8_FILE);
+        assert_eq!(manager.get_model_path("large-v3-turbo"), Some(q8.clone()));
+        assert_eq!(manager.catalog_size(&q8), Some(Q8_SIZE));
+    }
 }
 
 #[test]
@@ -205,12 +202,9 @@ fn turbo_update_size_is_offered_only_for_a_legacy_f16_install() {
         assert_eq!(manager_in(&dir).update_size("large-v3-turbo"), None);
     }
 
-    // Both files: f16 still serves Turbo, so the swap that frees it is offered.
+    // Both files: the 8-bit file already serves Turbo, so no update is offered.
     let dir = turbo_folder(&[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)]);
-    assert_eq!(
-        manager_in(&dir).update_size("large-v3-turbo"),
-        Some(Q8_SIZE)
-    );
+    assert_eq!(manager_in(&dir).update_size("large-v3-turbo"), None);
 }
 
 #[test]
@@ -225,23 +219,24 @@ fn updating_a_legacy_f16_turbo_targets_the_8_bit_file() {
 
 #[test]
 fn retiring_the_legacy_file_lets_turbo_resolve_to_the_8_bit_file() {
-    let dir = turbo_folder(&[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)]);
-    let f16 = manager_in(&dir).get_model_info("large-v3-turbo").unwrap().0;
-    turbo::retire_legacy_after_swap(&f16, dir.path());
+    // Without the 8-bit file, the legacy file is untouched.
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE)]);
+    turbo::retire_legacy_after_swap(&turbo::catalog_entry(), dir.path());
     assert!(dir.path().join(F16_FILE).exists());
 
-    let q8 = turbo::catalog_entry();
-    turbo::retire_legacy_after_swap(&q8, dir.path());
-    assert!(!dir.path().join(F16_FILE).exists());
+    // With both files, Turbo serves the 8-bit file and retiring frees f16.
+    let dir = turbo_folder(&[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)]);
     let manager = manager_in(&dir);
-    let listed = &manager.get_listed_models()["large-v3-turbo"];
-    assert!(listed.downloaded);
-    assert_eq!(listed.size, Q8_SIZE);
-    assert_eq!(manager.update_size("large-v3-turbo"), None);
     assert_eq!(
         manager.get_model_path("large-v3-turbo"),
         Some(dir.path().join(Q8_FILE))
     );
+    assert_eq!(manager.update_size("large-v3-turbo"), None);
+    turbo::retire_legacy_after_swap(&turbo::catalog_entry(), dir.path());
+    assert!(!dir.path().join(F16_FILE).exists());
+    let listed = &manager_in(&dir).get_listed_models()["large-v3-turbo"];
+    assert!(listed.downloaded);
+    assert_eq!(listed.size, Q8_SIZE);
 }
 
 fn swap_model_info(url: String, sha256: String, size: u64) -> ModelInfo {
