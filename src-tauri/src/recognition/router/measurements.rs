@@ -174,7 +174,7 @@ pub(super) const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
 /// (name, recommended, speed_score, accuracy_score, size).
 pub(super) const WHISPER: &[(&str, bool, u8, u8, u64)] = &[
     ("base.en", false, 8, 5, 147_964_211),
-    (LARGE_V3, true, 2, 9, 3_095_033_483),
+    (LARGE_V3, false, 2, 9, 3_095_033_483),
     (TURBO, true, 7, 9, 874_188_075),
     ("small.en", false, 7, 6, 487_614_201),
 ];

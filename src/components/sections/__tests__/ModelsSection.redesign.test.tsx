@@ -1,10 +1,19 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelsSection } from "../ModelsSection";
 import type { CloudModelInfo, LocalModelInfo } from "@/types";
+
+type EventHandler = (event: { payload: unknown }) => void;
+const eventHandlers = new Map<string, EventHandler>();
+
+async function emit(event: string, payload: unknown) {
+  await act(async () => {
+    eventHandlers.get(event)?.({ payload });
+  });
+}
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -61,6 +70,27 @@ const large: LocalModelInfo = {
   display_name: "Large v3",
   size: 3_095_033_483,
 };
+const ultra: LocalModelInfo = {
+  ...v3,
+  name: "parakeet-ultra",
+  display_name: "Parakeet Ultra",
+  downloaded: false,
+  accuracy_score: 10,
+};
+const leavingV3: LocalModelInfo = {
+  ...v3,
+  lifecycle: "leaving_soon",
+  successor: {
+    model: "parakeet-ultra",
+    name: "Parakeet Ultra",
+    reason: "Parakeet Ultra is more accurate",
+  },
+};
+const lifecycleModels: [string, LocalModelInfo][] = [
+  ["parakeet-tdt-0.6b-v3", leavingV3],
+  ["parakeet-ultra", ultra],
+  ["base.en", base],
+];
 
 function cloud(
   engine: CloudModelInfo["engine"],
@@ -141,7 +171,13 @@ function renderModels(overrides: Partial<Parameters<typeof ModelsSection>[0]> = 
 describe("Transcription page redesign", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(listen).mockResolvedValue(vi.fn());
+    eventHandlers.clear();
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      eventHandlers.set(event, handler as unknown as EventHandler);
+      return () => {
+        eventHandlers.delete(event);
+      };
+    });
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "list_remote_servers" || command === "discover_remote_servers") return [];
       if (command === "get_active_remote_server") return null;
@@ -267,5 +303,81 @@ describe("Transcription page redesign", () => {
     expect(screen.queryByTestId("model-options")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Advanced/ }));
     expect(await screen.findByTestId("model-options")).toBeInTheDocument();
+  });
+});
+
+describe("ModelsSection: leaving-soon successor switch", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    eventHandlers.clear();
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      eventHandlers.set(event, handler as unknown as EventHandler);
+      return () => {
+        eventHandlers.delete(event);
+      };
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "list_remote_servers" || command === "discover_remote_servers") return [];
+      if (command === "get_active_remote_server") return null;
+      if (command === "source_choice_required") return false;
+      if (command === "get_soniox_storage_counts") return { filesTotal: 0, transcriptionsTotal: 0 };
+      return null;
+    });
+  });
+
+  async function switchToUltra(overrides: Partial<Parameters<typeof ModelsSection>[0]> = {}) {
+    const user = userEvent.setup();
+    const onDownload = vi.fn().mockResolvedValue(undefined);
+    const props = renderModels({ models: lifecycleModels, onDownload, ...overrides });
+    await waitFor(() => expect(eventHandlers.has("model-downloaded")).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Switch to Parakeet Ultra" }));
+    expect(onDownload).toHaveBeenCalledWith("parakeet-ultra");
+    return props;
+  }
+
+  it("downloads the successor and switches once it is verified", async () => {
+    const props = await switchToUltra();
+    expect(props.onSelect).not.toHaveBeenCalled();
+    await emit("model-downloaded", { model: "parakeet-ultra" });
+    await waitFor(() => expect(props.onSelect).toHaveBeenCalledWith("parakeet-ultra"));
+  });
+
+  it("switches an installed non-selected leaving-soon row after its successor verifies", async () => {
+    const props = await switchToUltra({ currentModel: "base.en" });
+    await emit("model-downloaded", { model: "parakeet-ultra" });
+    await waitFor(() => expect(props.onSelect).toHaveBeenCalledWith("parakeet-ultra"));
+  });
+
+  it("does not switch after the successor download is cancelled", async () => {
+    const props = await switchToUltra();
+    await emit("download-cancelled", { model: "parakeet-ultra" });
+    await emit("model-downloaded", { model: "parakeet-ultra" });
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("does not switch after a download-error event", async () => {
+    const props = await switchToUltra();
+    await emit("download-error", { model: "parakeet-ultra", error: "network" });
+    await emit("model-downloaded", { model: "parakeet-ultra" });
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("does not switch when starting the successor download rejects", async () => {
+    const user = userEvent.setup();
+    const onDownload = vi.fn().mockRejectedValue(new Error("network"));
+    const props = renderModels({ models: lifecycleModels, onDownload });
+    await waitFor(() => expect(eventHandlers.has("model-downloaded")).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Switch to Parakeet Ultra" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await emit("model-downloaded", { model: "parakeet-ultra" });
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("ignores a refreshOnly model-downloaded event", async () => {
+    const props = await switchToUltra();
+    await emit("model-downloaded", { model: "parakeet-ultra", refreshOnly: true });
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 });

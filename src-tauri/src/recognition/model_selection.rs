@@ -287,13 +287,18 @@ pub async fn get_recognition_availability_snapshot(
     Ok(recognition_availability_snapshot(&app).await)
 }
 
-/// Downloaded Parakeet models ordered by (recommended, accuracy, speed,
+/// Downloaded Parakeet models ordered by (active, recommended, accuracy, speed,
 /// smaller), the same order `router::catalog::todays_order` uses.
 fn ranked_parakeet_models(models: Vec<parakeet::ParakeetModelStatus>) -> Vec<String> {
     let mut downloaded: Vec<_> = models.into_iter().filter(|m| m.downloaded).collect();
     downloaded.sort_by_key(|m| {
-        let best_first = (m.recommended, m.accuracy_score, m.speed_score);
-        (std::cmp::Reverse(best_first), m.size)
+        let key = (
+            m.lifecycle.is_active(),
+            m.recommended,
+            m.accuracy_score,
+            m.speed_score,
+        );
+        (std::cmp::Reverse(key), m.size)
     });
     downloaded.into_iter().map(|m| m.name).collect()
 }
@@ -360,22 +365,17 @@ async fn ranked_whisper_models(
                     }))
         })
         .collect();
-    if should_prefer_cpu_whisper_models(app).await {
-        downloaded.sort_by(|a, b| {
-            b.1.recommended
-                .cmp(&a.1.recommended)
-                .then(b.1.speed_score.cmp(&a.1.speed_score))
-                .then(b.1.accuracy_score.cmp(&a.1.accuracy_score))
-                .then(a.1.size.cmp(&b.1.size))
-        });
-    } else {
-        downloaded.sort_by(|a, b| {
-            b.1.recommended
-                .cmp(&a.1.recommended)
-                .then(b.1.accuracy_score.cmp(&a.1.accuracy_score))
-                .then(a.1.size.cmp(&b.1.size))
-        });
-    }
+    let prefer_cpu = should_prefer_cpu_whisper_models(app).await;
+    downloaded.sort_by_key(|(_, info)| {
+        let speed = if prefer_cpu { info.speed_score } else { 0 };
+        (
+            std::cmp::Reverse(info.lifecycle.is_active()),
+            std::cmp::Reverse(info.recommended),
+            std::cmp::Reverse(speed),
+            std::cmp::Reverse(info.accuracy_score),
+            info.size,
+        )
+    });
     downloaded.into_iter().map(|(name, _)| name).collect()
 }
 

@@ -48,11 +48,14 @@ impl ParakeetManager {
             let root = self.onnx_root();
             return crate::parakeet::models::catalog_for_platform("windows", "x86_64")
                 .into_iter()
-                .map(|definition| {
+                .filter_map(|definition| {
                     let onnx = crate::parakeet::onnx::download::model(definition.id);
                     let installed = onnx.map(|model| model.installed(&root));
                     let downloaded =
                         installed.is_some_and(|installed| installed != Installed::Missing);
+                    if !definition.lifecycle.listed(downloaded) {
+                        return None;
+                    }
                     let size = match (onnx, installed) {
                         (Some(model), Some(installed)) => model.size_for_install(installed),
                         _ => definition.estimated_size,
@@ -61,7 +64,7 @@ impl ParakeetManager {
                         (Some(model), Some(Installed::Earlier)) => Some(model.size()),
                         _ => None,
                     };
-                    ParakeetModelStatus {
+                    Some(ParakeetModelStatus {
                         name: definition.id.to_string(),
                         display_name: definition.display_name.to_string(),
                         size,
@@ -81,7 +84,7 @@ impl ParakeetManager {
                         runtime: "onnx".to_string(),
                         lifecycle: definition.lifecycle,
                         successor: definition.successor,
-                    }
+                    })
                 })
                 .chain(self.nano_cpu_status())
                 .collect();

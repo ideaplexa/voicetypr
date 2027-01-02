@@ -168,7 +168,7 @@ impl WhisperManager {
                 downloaded: false,
                 speed_score: 2,    // Slowest
                 accuracy_score: 9, // Best accuracy
-                recommended: true, // Recommended model
+                recommended: false, // Leaving soon; never preferred for auto-selection
                 lifecycle: lifecycle_for("large-v3", os, arch),
                 successor: successor_for("large-v3", os, arch),
             },
