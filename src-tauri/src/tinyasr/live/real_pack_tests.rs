@@ -111,8 +111,17 @@ async fn a_live_final_matches_the_batch_decode() {
 
         let packs = Packs::new(dir.clone(), Vec::new(), WritingSettings::default);
         let (take, emit) = (take as u64 + 1, Arc::new(|_| {}));
-        let mut sink =
-            open_with(&finals, take, &language, packs, (16_000, 1), emit, |_| true).unwrap();
+        let mut sink = open_with(
+            &finals,
+            take,
+            &language,
+            packs,
+            (16_000, 1),
+            emit,
+            Arc::new(|_| {}),
+            |_| true,
+        )
+        .unwrap();
         for frame in audio.chunks(1600) {
             sink.send_frame(frame);
             // Without pacing, still never further behind than a real take.

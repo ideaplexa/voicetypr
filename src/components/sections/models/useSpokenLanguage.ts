@@ -16,10 +16,12 @@ export function useSpokenLanguage(supportedLanguages?: readonly string[]) {
   const currentModelName = settings?.current_model ?? "";
   const languageValue = settings?.speech_language ?? "en";
   // Empty until the user declares them; the dictation language is always first.
-  const spokenLanguages = useMemo(
-    () => [languageValue, ...(settings?.spoken_languages ?? []).filter((code) => code !== languageValue)],
-    [settings?.spoken_languages, languageValue],
-  );
+  // In Automatic the ticked languages are all of them, with no dictation language to lead.
+  const spokenLanguages = useMemo(() => {
+    const declared = (settings?.spoken_languages ?? []).filter((code) => code !== "auto");
+    if (languageValue === "auto") return declared;
+    return [languageValue, ...declared.filter((code) => code !== languageValue)];
+  }, [settings?.spoken_languages, languageValue]);
 
   const isEnglishOnlyModel = useMemo(() => {
     if (!settings) return false;

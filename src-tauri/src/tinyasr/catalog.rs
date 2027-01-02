@@ -84,10 +84,13 @@ pub fn matching(language: &str, installed: impl Fn(&Asset) -> bool) -> Option<&'
 }
 
 /// Extra TinyASR codes must survive saves and startup without changing Whisper's tokenizer.
+/// Automatic ("auto") is a saved choice for every source; each source decides how to honour it.
 pub fn speech_code(engine: &str, code: &str) -> &'static str {
+    if code == "auto" {
+        return "auto";
+    }
     if engine == "tinyasr" {
         match code {
-            "auto" => return "auto",
             "ku" => return "ku",
             "ky" => return "ky",
             "or" => return "or",

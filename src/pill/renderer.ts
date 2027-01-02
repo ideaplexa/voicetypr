@@ -21,7 +21,8 @@ import { copiedTitle, elapsed, queueCopy, shortCopy, styleName } from '@/pill/co
 import { formatWordCount, measureInlineWidth, renderContextText, setPillText } from '@/pill/renderer-context';
 import { TakeQueue, TakeRowsView, type TakeQueueEvent } from '@/pill/take-rows';
 import type { DictationHeld, QueueFull } from '@/types/island-events';
-import { islandShowsLiveWords, type DictationContext, type EngineWait, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
+import { islandShowsLiveWords, type DictationContext, type DictationLanguage, type EngineWait, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
+import { liveLanguageContext, liveLanguageEvent, liveLanguageQuickOptions } from '@/pill/live-language';
 import type { PillAudioLevel } from '@/types';
 import type { PasteOutcomePayload } from '@/types/paste-outcome';
 import type { TranscriptionStreamEvent } from '@/types/streaming';
@@ -470,7 +471,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   };
   const context = (value: DictationContext) => {
     if (!machine.contextEvent(value)) return;
-    contextText();
+    liveLanguageContext(machine, value); contextText();
     resolveCapturedMic();
     appIcon.set(value.app.name, value.app.icon_key, deps.icon);
     // The new recording owns the capsule face; the queue takes it back after this take stops.
@@ -661,7 +662,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
         machine.context.polish.style = value.polish_context.style;
         machine.context.polish.will_run = value.polish_context.will_run;
       }
-      contextText(); if (pick) renderPick(); sync(); },
+      liveLanguageQuickOptions(machine, value); contextText(); if (pick) renderPick(); sync(); },
     closeQuick() { if (pick) closePick(); else if (machine.state === 'peek') rest(); },
     get feedbackActive() { return stack.active; },
     observeRecordingGeneration(generation: number) {
@@ -714,7 +715,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     expired(id: string) { stack.remove(`recovery:${id}`); },
     clearNotice(kind: IslandNotice['kind']) { stack.remove(`notice:${kind}`); },
     geometry(value: PillGeometry) { geometry = value; stack.setGeometry(value); top = value.anchor.startsWith('top-'); applyPillGeometry(dom.root, value); sync(); },
-    context, pointer, start, starting, rest, flash,
+    context, language: (value: DictationLanguage) => { if (liveLanguageEvent(machine, value, quick)) { contextText(); sync(); } }, pointer, start, starting, rest, flash,
     /** Debug-only: the backend reports VOICETYPR_PERF=1 on a debug build. */
     attachPerf(enabled: boolean, sink: PerfSink) {
       perf?.destroy();

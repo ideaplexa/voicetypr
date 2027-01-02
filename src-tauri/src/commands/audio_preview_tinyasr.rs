@@ -54,6 +54,20 @@ pub(in crate::commands::audio) fn sink_factory(
             crate::writing::vocabulary_scope::load(&vocabulary_app, Some(recording_generation))
                 .unwrap_or_default()
         });
+        let language_app = app.clone();
+        let language = Arc::new(move |language: &str| {
+            if recording_generation_is_stale(recording_generation) {
+                return;
+            }
+            if let Err(error) = emit_to_window(
+                &language_app,
+                "pill",
+                "dictation-language",
+                serde_json::json!({ "generation": recording_generation, "language": language }),
+            ) {
+                log::warn!("Failed to emit dictation language: {error}");
+            }
+        });
         let format = (sample_rate, channels);
         live::open(recording_generation, &requested, packs, format, emit)
             .map(|sink| Box::new(sink) as Box<dyn StreamTapSink>)

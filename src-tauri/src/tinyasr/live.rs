@@ -51,6 +51,8 @@ const AUTO_STEP: usize = splitter::CHECK_STEP;
 const AUTO_MAX: usize = 10 * RATE;
 
 type Emit = Arc<dyn Fn(TranscriptionStreamEvent) + Send + Sync>;
+/// A quiet language notice for the pill: the code only, never text or audio.
+pub(crate) type LanguageEmit = Arc<dyn Fn(&str) + Send + Sync>;
 
 enum Msg {
     Audio(Vec<i16>),
@@ -73,13 +75,15 @@ pub(crate) fn open(
     packs: Packs,
     format: (u32, u16),
     emit: Emit,
+    language: LanguageEmit,
 ) -> Option<LiveSink> {
     let abandoned = crate::recording::take::abandoned;
     open_with(
-        &FINALS, session_id, requested, packs, format, emit, abandoned,
+        &FINALS, session_id, requested, packs, format, emit, language, abandoned,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_with(
     finals: &Finals,
     session_id: u64,
@@ -87,6 +91,7 @@ fn open_with(
     recognizer: impl Recognizer,
     (sample_rate, channels): (u32, u16),
     emit: Emit,
+    language: LanguageEmit,
     abandoned: impl Fn(u64) -> bool,
 ) -> Option<LiveSink> {
     let resampler = if sample_rate as usize == RATE {
@@ -123,6 +128,7 @@ fn open_with(
             shared: shared.clone(),
         },
         requested: requested.to_owned(),
+        language,
         shared: shared.clone(),
     };
     (shared.emit)(TranscriptionStreamEvent::Started {

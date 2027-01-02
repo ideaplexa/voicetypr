@@ -27,7 +27,9 @@ import { CloudApiKeyModal, CloudProvidersPanel } from "./models/CloudProvidersBl
 import { usePackRun, useTinyAsrPacks } from "@/components/sections/models/useTinyAsrPacks";
 import { LocalModelsPanel } from "./models/LocalModelsPanel";
 import { localModelSize } from "@/components/sections/models/LocalModelsList";
-import { LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
+import { AutomaticLanguageNotices, LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
+import { languageReadinessRows } from "@/components/sections/models/languageReadiness";
+import { useAutomaticLanguage } from "@/components/sections/models/useAutomaticLanguage";
 import { ModelOptions } from "./models/ModelOptions";
 import { ModelsSourcesHeader } from "./models/ModelsSourcesHeader";
 import { RealtimeWordsRow } from "./models/RealtimeWordsRow";
@@ -74,6 +76,20 @@ export function ModelsSection({
   const activeModel = remotes.sourceChoiceRequired ? undefined : currentModel;
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
+  const automatic = useAutomaticLanguage({
+    spokenLanguages: language.spokenLanguages,
+    languageValue: language.languageValue,
+    updateSettings: language.updateSettings,
+    onProblem: showLanguageProblem,
+  });
+  const readiness = languageReadinessRows({
+    spokenLanguages: language.spokenLanguages,
+    currentModel,
+    selectedModel,
+    modelsByName,
+    languageStatus,
+    tinyasr,
+  });
   const engineSwitch = useEngineSwitch();
   const [undoProblem, setUndoProblem] = useState<{ status: "removed" | "changed"; from: EngineSwitch["from"] } | null>(null);
   const [selectProblem, setSelectProblem] = useState<{
@@ -82,8 +98,6 @@ export function ModelsSection({
     load?: boolean;
   } | null>(null);
   const [languageProblem, setLanguageProblem] = useState<{ title: string; reason: string } | null>(null);
-  const savingSpoken = useRef(false);
-  const [spokenSaveInFlight, setSpokenSaveInFlight] = useState(false);
   const { pending, recommendation, refreshPending } = useLanguageRecommendations(language.settings, language.spokenLanguages);
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
   const modelLoading = useModelLoading((model, reason) => {
@@ -163,6 +177,7 @@ export function ModelsSection({
   const loadingModel = pendingSelect ?? modelLoading.loading;
   const localInUse = !remotes.activeRemoteServer && trackedSource === "local" && currentModel;
   const missingTinyPack = localInUse && selectedModel?.engine === "tinyasr" &&
+    language.languageValue !== "auto" &&
     !selectedModel.supported_languages?.includes(language.languageValue);
   const currentLoad =
     localInUse && loadingModel === currentModel
@@ -267,7 +282,7 @@ export function ModelsSection({
     } };
   } else {
     const alternative = languageStatus?.alternative;
-    const existing = sourceBlocked ? null : languageNotice(
+    const existing = sourceBlocked || language.languageValue === "auto" ? null : languageNotice(
       languageStatus && cloudBlocked && alternative && isCloudEngine(alternative.engine)
         ? { ...languageStatus, alternative: null }
         : languageStatus,
@@ -286,22 +301,31 @@ export function ModelsSection({
   function showLanguageProblem(title: string, error: unknown) {
     setLanguageProblem({ title, reason: getErrorMessage(error, "The change wasn't saved.") });
   }
-  async function saveSpoken(value: string[]) {
-    if (savingSpoken.current) return;
-    savingSpoken.current = true;
-    setSpokenSaveInFlight(true);
-    try {
-      await language.updateSettings({ spoken_languages: value }, { publishAfterSave: true });
-      setLanguageProblem(null);
-    } catch (error) {
-      showLanguageProblem("Couldn't save your languages", error);
-    } finally {
-      savingSpoken.current = false;
-      setSpokenSaveInFlight(false);
+  function downloadPack(id: string) {
+    void tinyasr.change(id, true).catch((error: unknown) =>
+      showLanguageProblem("Couldn't download the language pack", error),
+    );
+  }
+  function setupSoniox() {
+    setSourceFilter("cloud");
+    const soniox = modelsByName.soniox;
+    if (soniox && isCloudModel(soniox) && soniox.downloaded && !soniox.requires_setup) {
+      selectModel("soniox");
+    } else {
+      cloud.openCloudModal("soniox", "connect");
     }
   }
   async function chooseLanguage(value: string) {
     if (value === held?.language) return;
+    if (value === "auto") {
+      try {
+        await language.handleLanguageChange("auto");
+        setLanguageProblem(null);
+      } catch (error) {
+        showLanguageProblem("Couldn't change the language to Automatic", error);
+      }
+      return;
+    }
     packRun.bump();
     if (tinyasr.busy || held?.download?.engine === "tinyasr") tinyasr.cancel();
     try {
@@ -435,12 +459,22 @@ export function ModelsSection({
           realtime={<RealtimeWordsRow engine={language.currentEngine} modelName={language.currentModelName} />}
           language={held?.language ?? language.languageValue}
           spokenLanguages={language.spokenLanguages}
-          lockedLanguage={language.languageValue}
+          lockedLanguage={language.languageValue === "auto" ? "" : language.languageValue}
           supportedLanguages={pickerLanguages}
           disabled={!language.settings}
-          saving={spokenSaveInFlight}
+          saving={automatic.saving}
           onLanguageChange={(value) => void chooseLanguage(value)}
-          onSpokenChange={(value) => void saveSpoken(value)}
+          onSpokenChange={(value) => void automatic.saveSpoken(value)}
+          readiness={readiness}
+          onGetPack={downloadPack}
+        />
+        <AutomaticLanguageNotices
+          spokenLanguages={language.spokenLanguages}
+          speechLanguage={language.languageValue}
+          localModel={trackedSource === "local" && selectedModel !== undefined && isLocalModel(selectedModel)}
+          cloudAllowed={!(policy.disable_cloud_stt || policy.local_only || settings?.local_only_mode === true)}
+          onEnableAutomatic={() => void automatic.enableAutomatic()}
+          onSetupSoniox={setupSoniox}
         />
         {notice ? <LanguageNoticeCard kind={notice.kind} notice={notice.value} /> : null}
         {problem ? (
