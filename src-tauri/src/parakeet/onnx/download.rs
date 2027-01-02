@@ -219,6 +219,7 @@ impl OnnxModel {
     }
 
     /// The size of the update offered over an earlier verified folder, if any.
+    #[cfg(test)]
     pub fn update_size(&self, root: &Path) -> Option<u64> {
         (self.installed(root) == Installed::Earlier).then(|| self.size())
     }
