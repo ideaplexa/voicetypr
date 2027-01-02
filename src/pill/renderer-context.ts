@@ -35,8 +35,9 @@ export function renderContextText(params: {
   pickOpen: boolean;
   shortcut: string;
   mac: boolean;
+  liveLanguage?: string;
 }) {
-  const { dom, layers, context: c, quick, pickOpen, shortcut, mac } = params;
+  const { dom, layers, context: c, quick, pickOpen, shortcut, mac, liveLanguage } = params;
   const polishLabel = c.polish.style ? styleName(c) : 'Polish off';
   layers.swapText(dom.get('.style-name'), polishLabel);
   setPillText(dom, '.mic-name', contextMicName(c));
@@ -56,14 +57,10 @@ export function renderContextText(params: {
   dom.get<HTMLElement>('.mic-chip').title = c.mic.tooltip;
   dom.get<HTMLElement>('.style-chip').classList.toggle('raw', !c.polish.style);
   if (pickOpen) return; // Defer chip ink until its panel returns, then cross-fade it.
+  const language = liveLanguage ?? (quick ? quick.language.current : c.language.label);
   const labels = quick
-    ? [
-        quick.polish.current,
-        quick.engine.current,
-        quick.mic_ok ? quick.mic.current : 'No mic',
-        quick.language.current,
-      ]
-    : [polishLabel, c.engine.short_name, c.mic.ok ? contextMicName(c) : 'No mic', c.language.label];
+    ? [quick.polish.current, quick.engine.current, quick.mic_ok ? quick.mic.current : 'No mic', language]
+    : [polishLabel, c.engine.short_name, c.mic.ok ? contextMicName(c) : 'No mic', language];
   for (const [index, selector] of [
     '.peek-style',
     '.peek-engine',

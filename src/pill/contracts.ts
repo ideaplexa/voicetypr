@@ -1,4 +1,9 @@
 import type { PillIndicatorPosition } from '@/types';
+/** The quiet live language notice: the detected code only, never text or audio. */
+export interface DictationLanguage {
+  generation: number;
+  language: string;
+}
 export interface DictationContext {
   kind: 'dictation' | 'command';
   commandTarget?: 'selection' | 'generate';

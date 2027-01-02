@@ -9,7 +9,7 @@ import type { PasteOutcomePayload } from '@/types/paste-outcome';
 import type { PillAudioLevel } from '@/types';
 import type { PillGeometry } from '@/pill-geometry';
 import type { ToggleRoute } from '@/types/recording-toggle';
-import { islandShowsLiveWords, type DictationContext, type EngineWait, type PillPointer, type PillSettings, type RecordingStatePayload } from '@/pill/contracts';
+import { islandShowsLiveWords, type DictationContext, type DictationLanguage, type EngineWait, type PillPointer, type PillSettings, type RecordingStatePayload } from '@/pill/contracts';
 import { createIsland } from '@/pill/renderer';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
@@ -87,7 +87,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
         if(c.command !== 'island_action') action(c.command === 'discard_kept_dictation' ? 'discard' : 'retry'); return call(c.command, c.command === 'island_action' ? {action:c.action} : c.command === 'retry_kept_dictation' ? {id:c.id,engine:c.engine} : {id:c.id}); },
       cancelTake: generation => call('cancel_dictation_take', { generation }),
       feedbackChanged: visible => { renderedFeedback = visible; void syncFeedbackVisibility(); },
-      quickSet: async (kind, id) => { await call('island_quick_set', { kind, id }); await readQuick(); },
+      quickSet: async (kind, id) => { await call('island_quick_set', { kind, id }); if (kind === 'language') island.clearLiveLanguage(); await readQuick(); },
       openSettings: () => call('island_action', { action: 'open_settings' }),
       openPrivacySettings: () => { action('open_accessibility'); return call('open_accessibility_settings'); },
     },
@@ -251,6 +251,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   subscribe<PillGeometry>('pill-geometry', value => { geometryReceived = true; island.geometry(value); });
   subscribe<PillPointer>('pill-pointer', value => island.pointer(value));
   subscribe<DictationContext>('dictation-context', value => island.context(value));
+  subscribe<DictationLanguage>('dictation-language', value => island.language(value));
   subscribe<PillAudioLevel>('audio-level', value => island.level(value));
   subscribe<RecordingStatePayload>('recording-state-changed', value => { if (recordingState(value)) recordingEvent(); });
   subscribe('recording-started', () => {

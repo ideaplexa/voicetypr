@@ -230,7 +230,7 @@ fn format_supported(codes: Vec<&'static str>) -> Vec<(String, String)> {
                     .get(code)
                     .map(|l| l.name)
                     .unwrap_or(match code {
-                        "auto" => "Auto-detect",
+                        "auto" => "Auto",
                         "ku" => "Kurdish",
                         "or" => "Odia",
                         "ky" => "Kyrgyz",

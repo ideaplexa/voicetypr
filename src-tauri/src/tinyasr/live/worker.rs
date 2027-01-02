@@ -11,11 +11,12 @@ use super::session::{Live, SessionOutcome};
 use super::shared::Shared;
 use super::transcript::Transcript;
 use super::Final;
-use super::{End, AUTO_MAX, AUTO_MIN_SPEECH, AUTO_STEP, LEAD, RATE, STEP};
+use super::{End, LanguageEmit, AUTO_MAX, AUTO_MIN_SPEECH, AUTO_STEP, LEAD, RATE, STEP};
 
 pub(super) struct Worker {
     pub(super) input: Input,
     pub(super) requested: String,
+    pub(super) language: LanguageEmit,
     pub(super) shared: Arc<Shared>,
 }
 
@@ -100,6 +101,7 @@ impl Worker {
                     language: next,
                     replay: audio,
                 } => {
+                    (self.language)(&next);
                     language = next;
                     live.take.separator_pending = !live.take.committed.is_empty();
                     replay = Some(audio);
@@ -135,6 +137,7 @@ impl Worker {
                         "TinyASR auto lock: language={language} held_ms={}",
                         held.len() * 1000 / RATE
                     );
+                    (self.language)(&language);
                     return Ok((language, held));
                 }
                 if last {

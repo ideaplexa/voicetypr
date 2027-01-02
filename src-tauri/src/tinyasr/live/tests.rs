@@ -225,6 +225,7 @@ impl Take {
             recognizer,
             (rate, 1),
             emit,
+            Arc::new(|_| {}),
             |_| false,
         )
         .unwrap();

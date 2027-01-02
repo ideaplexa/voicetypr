@@ -24,6 +24,8 @@ interface LanguageSelectionProps {
   label?: string;
   disabled?: boolean;
   sameAsOptionLabel?: string;
+  /** Adds Automatic as the first option under Your languages. */
+  automatic?: boolean;
 }
 
 export function LanguageSelection({
@@ -36,6 +38,7 @@ export function LanguageSelection({
   label = "Spoken language",
   disabled = false,
   sameAsOptionLabel,
+  automatic = false,
 }: LanguageSelectionProps) {
   const [open, setOpen] = React.useState(false);
 
@@ -51,9 +54,11 @@ export function LanguageSelection({
 
   const selected = englishOnly
     ? "English"
-    : value === "same_as_transcript" && sameAsOptionLabel
-      ? sameAsOptionLabel
-      : ([...languages, ...tinyAsrLanguages].find((language) => language.value === value)?.label ?? "Select language");
+    : value === "auto" && automatic
+      ? "Automatic"
+      : value === "same_as_transcript" && sameAsOptionLabel
+        ? sameAsOptionLabel
+        : ([...languages, ...tinyAsrLanguages].find((language) => language.value === value)?.label ?? "Select language");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -92,9 +97,15 @@ export function LanguageSelection({
               </CommandGroup>
             ) : null}
             {(priorityLanguages ? [
-              { heading: "Your languages", items: priorityLanguages.flatMap((code) => displayed.filter((language) => language.value === code)) },
-              { heading: "All languages", items: displayed.filter((language) => !priorityLanguages.includes(language.value)) },
-            ] : [{ heading: undefined, items: displayed }]).filter(({ items }) => items.length).map(({ heading, items }) => (
+              {
+                heading: "Your languages",
+                items: [
+                  ...(automatic ? [{ value: "auto", label: "Automatic", hint: "Picks from the languages you speak." }] : []),
+                  ...priorityLanguages.flatMap((code) => displayed.filter((language) => language.value === code)),
+                ],
+              },
+              { heading: "All languages", items: displayed.filter((language) => !priorityLanguages.includes(language.value) && !(automatic && language.value === "auto")) },
+            ] : [{ heading: undefined, items: automatic ? [{ value: "auto", label: "Automatic", hint: "Picks from the languages you speak." }, ...displayed.filter((language) => language.value !== "auto")] : displayed }]).filter(({ items }) => items.length).map(({ heading, items }) => (
             <CommandGroup key={heading ?? "languages"} heading={heading}>
               {items.map((language) => (
                 <CommandItem
@@ -107,7 +118,12 @@ export function LanguageSelection({
                     setOpen(false);
                   }}
                 >
-                  {language.label}
+                  <span className="flex min-w-0 flex-col">
+                    <span>{language.label}</span>
+                    {"hint" in language && language.hint ? (
+                      <span className="text-xs leading-[normal] text-muted-foreground">{language.hint}</span>
+                    ) : null}
+                  </span>
                   <Check aria-hidden
                     className={cn(
                       "ml-auto",
