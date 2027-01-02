@@ -1,6 +1,6 @@
 use super::catalog::{
-    english_only, qualifies, small_may_be_auto_selected, small_meets_cutoff, speaks, todays_order,
-    whisper_wer, MAX_RECOMMENDED_WER,
+    english_only, qualifies, retiring_order, small_may_be_auto_selected, small_meets_cutoff,
+    speaks, todays_order, whisper_wer, MAX_RECOMMENDED_WER,
 };
 use super::measurements::{
     too_slow, APPLE_SILICON_MEASURED, CLOUD, COHERE_2B, LONG_TAKES, LONG_TAKE_LOSS, TURBO,
@@ -269,6 +269,28 @@ pub fn route(facts: &Facts) -> Route {
                             && (only_english || !english_only(engine, model))
                     })
                     .map(|&(engine, model)| Choice {
+                        engine,
+                        model,
+                        reason: Reason::AlreadyDownloaded,
+                        evidence: Evidence::Unproven,
+                    })
+                    .next()
+            })
+            .or_else(|| {
+                // A leaving-soon or retired model that is already installed
+                // still runs when nothing active is downloaded. It is never
+                // recommended, listed as an alternative, or offered for
+                // download.
+                retiring_order(facts.machine)
+                    .into_iter()
+                    .filter(|&(engine, model)| {
+                        facts.downloaded.contains(model)
+                            && facts.machine.allows_automatic_model(engine, model)
+                            && !too_slow(facts.machine, engine, model)
+                            && speaks(engine, model, language)
+                            && (only_english || !english_only(engine, model))
+                    })
+                    .map(|(engine, model)| Choice {
                         engine,
                         model,
                         reason: Reason::AlreadyDownloaded,

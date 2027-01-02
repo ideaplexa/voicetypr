@@ -43,35 +43,72 @@ fn moi_1533_t1_small_catalog_is_pinned_and_windows_x64_only() {
     }
 }
 
-#[test]
-fn macos_hides_small_en_unless_downloaded() {
-    assert!(!is_model_listed("small.en", false, "macos", "aarch64"));
-    assert!(is_model_listed("small.en", true, "macos", "aarch64"));
-    assert!(is_model_listed("base.en", false, "macos", "aarch64"));
-}
-
-#[test]
-fn windows_always_lists_small_en() {
-    assert!(is_model_listed("small.en", false, "windows", "x86_64"));
-    assert!(is_model_listed("small.en", true, "windows", "x86_64"));
-}
-
-#[test]
-fn intel_mac_lists_small_en_because_parakeet_is_unavailable() {
-    assert!(is_model_listed("small.en", false, "macos", "x86_64"));
-    assert!(is_model_listed("small.en", true, "macos", "x86_64"));
-}
-
-#[test]
-fn listed_models_follow_platform_for_undownloaded_small_en() {
+fn platform_listing(os: &str, arch: &str) -> HashMap<String, ModelInfo> {
     let dir = tempfile::tempdir().unwrap();
-    let manager = WhisperManager::new(dir.path().to_path_buf());
-    let listed = manager.get_listed_models();
+    WhisperManager::new_for_platform(dir.path().to_path_buf(), os, arch).get_listed_models()
+}
+
+#[test]
+fn apple_silicon_hides_retiring_whisper_rows_and_names_their_successors() {
+    let listed = platform_listing("macos", "aarch64");
+    assert_eq!(listed.keys().collect::<Vec<_>>(), vec!["large-v3-turbo"]);
+    let dir = tempfile::tempdir().unwrap();
+    let all = WhisperManager::new_for_platform(dir.path().to_path_buf(), "macos", "aarch64")
+        .get_models_status();
+    assert_eq!(all["base.en"].lifecycle, ModelLifecycle::LeavingSoon);
     assert_eq!(
-        listed.contains_key("small.en"),
-        !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        all["base.en"].successor,
+        Some(crate::model_lifecycle::PARAKEET_ULTRA_SUCCESSOR)
     );
-    assert!(manager.get_models_status().contains_key("small.en"));
+    assert_eq!(all["large-v3"].lifecycle, ModelLifecycle::LeavingSoon);
+    assert_eq!(
+        all["large-v3"].successor,
+        Some(crate::model_lifecycle::WHISPER_TURBO_SUCCESSOR)
+    );
+    assert_eq!(all["small.en"].lifecycle, ModelLifecycle::Retired);
+    assert_eq!(all["large-v3-turbo"].lifecycle, ModelLifecycle::Active);
+}
+
+#[test]
+fn windows_keeps_base_en_and_small_en_active_and_large_v3_leaving_soon() {
+    let listed = platform_listing("windows", "x86_64");
+    assert!(listed.contains_key("base.en"));
+    assert!(listed.contains_key("small.en"));
+    assert!(listed.contains_key("small"));
+    assert!(listed.contains_key("large-v3-turbo"));
+    assert!(!listed.contains_key("large-v3"));
+}
+
+#[test]
+fn intel_mac_keeps_base_en_and_small_en_active() {
+    let listed = platform_listing("macos", "x86_64");
+    assert!(listed.contains_key("base.en"));
+    assert!(listed.contains_key("small.en"));
+    assert!(listed.contains_key("large-v3-turbo"));
+    assert!(!listed.contains_key("large-v3"));
+}
+
+#[test]
+fn installed_retiring_whisper_rows_stay_listed_and_partial_files_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let sizes = WhisperManager::new_for_platform(dir.path().to_path_buf(), "macos", "aarch64")
+        .get_models_status();
+    for name in ["base.en", "large-v3", "small.en"] {
+        let file = std::fs::File::create(dir.path().join(format!("{name}.bin"))).unwrap();
+        file.set_len(sizes[name].size).unwrap();
+    }
+    let listed = WhisperManager::new_for_platform(dir.path().to_path_buf(), "macos", "aarch64")
+        .get_listed_models();
+    for name in ["base.en", "large-v3", "small.en", "large-v3-turbo"] {
+        assert!(listed.contains_key(name), "{name}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = std::fs::File::create(dir.path().join("large-v3.bin")).unwrap();
+    file.set_len(sizes["large-v3"].size - 1).unwrap();
+    let listed = WhisperManager::new_for_platform(dir.path().to_path_buf(), "macos", "aarch64")
+        .get_listed_models();
+    assert!(!listed.contains_key("large-v3"));
 }
 
 const Q8_FILE: &str = "large-v3-turbo-q8_0.bin";

@@ -4,35 +4,70 @@ use super::{
 };
 
 #[test]
-fn legacy_v2_and_cohere_fp16_are_listed_only_for_selection_repair_or_removal() {
+fn apple_silicon_lists_only_active_parakeet_rows_for_new_users() {
+    use crate::model_lifecycle::ModelLifecycle;
     let models = catalog_for_platform("macos", "aarch64");
-    let hidden_ids = [
-        "parakeet-tdt-0.6b-v2",
-        "cohere-transcribe-2-nano-full",
-        "cohere-transcribe-2-full",
-    ];
-    for id in hidden_ids {
-        let model = models.iter().find(|m| m.id == id).expect(id);
-        assert!(!model.kind.listed(false, false, || false), "{id}");
-        assert!(model.kind.listed(false, true, || false), "{id}");
-        assert!(model.kind.listed(false, false, || true), "{id}");
-        assert!(model.kind.listed(true, false, || false), "{id}");
-    }
-    assert!(models.iter().all(|m| m.kind.listed(true, false, || false)));
-    assert!(models
+    let fresh: Vec<_> = models
         .iter()
-        .filter(|m| !hidden_ids.contains(&m.id))
-        .all(|m| m.kind.listed(false, false, || false)));
+        .filter(|m| m.lifecycle.listed(false))
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(
+        fresh,
+        [
+            "parakeet-ultra",
+            "cohere-transcribe-2-nano-8bit",
+            "cohere-transcribe-2-8bit"
+        ]
+    );
+    for (id, lifecycle) in [
+        ("parakeet-tdt-0.6b-v3", ModelLifecycle::LeavingSoon),
+        ("parakeet-unified-640ms", ModelLifecycle::LeavingSoon),
+        ("nemotron-multilingual-1120ms", ModelLifecycle::LeavingSoon),
+        ("parakeet-tdt-0.6b-v2", ModelLifecycle::Retired),
+        ("cohere-transcribe-2-nano-full", ModelLifecycle::Retired),
+        ("cohere-transcribe-2-full", ModelLifecycle::Retired),
+    ] {
+        let model = models.iter().find(|m| m.id == id).expect(id);
+        assert_eq!(model.lifecycle, lifecycle, "{id}");
+        assert!(!model.lifecycle.listed(false), "{id}");
+        assert!(model.lifecycle.listed(true), "{id}");
+        if lifecycle == ModelLifecycle::LeavingSoon {
+            assert_eq!(
+                model.successor.map(|successor| successor.model),
+                Some("parakeet-ultra"),
+                "{id}"
+            );
+        }
+    }
+    assert!(models.iter().all(|m| m.lifecycle.listed(true)));
 
     let fresh_cohere_rows: Vec<_> = models
         .iter()
-        .filter(|m| m.kind.is_cohere() && m.kind.listed(false, false, || false))
+        .filter(|m| m.kind.is_cohere() && m.lifecycle.listed(false))
         .map(|m| m.id)
         .collect();
     assert_eq!(
         fresh_cohere_rows,
         ["cohere-transcribe-2-nano-8bit", "cohere-transcribe-2-8bit"]
     );
+}
+
+#[test]
+fn windows_keeps_parakeet_v3_active_until_ultra_is_measured() {
+    use crate::model_lifecycle::ModelLifecycle;
+    let models = catalog_with_cpu("windows", "x86_64", || Ok(()));
+    let v3 = models
+        .iter()
+        .find(|model| model.id == "parakeet-tdt-0.6b-v3")
+        .expect("Windows Parakeet V3");
+    assert_eq!(v3.lifecycle, ModelLifecycle::Active);
+    assert_eq!(v3.successor, None);
+    let ultra = models
+        .iter()
+        .find(|model| model.id == "parakeet-ultra")
+        .expect("Windows Parakeet Ultra");
+    assert_eq!(ultra.lifecycle, ModelLifecycle::Active);
 }
 
 #[test]

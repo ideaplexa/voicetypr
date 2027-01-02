@@ -34,7 +34,15 @@ const ultra: ModelInfo = {
 
 function list(
   model: ModelInfo,
-  state: { progress?: number; error?: string; verifying?: boolean; nanoMetalPilot?: boolean } = {},
+  state: {
+    progress?: number;
+    error?: string;
+    verifying?: boolean;
+    nanoMetalPilot?: boolean;
+    onRepair?: (modelName: string) => void;
+    onDelete?: (modelName: string) => void;
+    onSwitchSuccessor?: (from: string, successor: NonNullable<ModelInfo["successor"]>) => void;
+  } = {},
 ) {
   const onDownload = vi.fn();
   render(
@@ -46,9 +54,11 @@ function list(
         verifyingModels={new Set(state.verifying ? [model.name] : [])}
         downloadErrors={state.error ? { [model.name]: state.error } : {}}
         onDownload={onDownload}
-        onDelete={vi.fn()}
+        onDelete={state.onDelete ?? vi.fn()}
         onCancelDownload={vi.fn()}
+        onRepair={state.onRepair}
         onSelect={vi.fn()}
+        onSwitchSuccessor={state.onSwitchSuccessor}
         currentModel={model.name}
         activeRemoteServer={null}
         clearActiveRemote={vi.fn()}
@@ -240,5 +250,40 @@ describe("local delivery labels", () => {
   it("keeps legacy FP16 Cohere Transcribe Full rows as Batch", () => {
     list({ ...cohere, size: 4_255_175_806, name: "cohere-transcribe-2-full", display_name: "Cohere Transcribe 2 (full)" });
     expect(screen.getByText(facts("Batch · 14 languages · 4.3 GB"))).toBeInTheDocument();
+  });
+});
+
+describe("model lifecycle rows", () => {
+  const leavingSoon: ModelInfo = {
+    ...v3,
+    downloaded: true,
+    lifecycle: "leaving_soon",
+    successor: {
+      model: "parakeet-ultra",
+      name: "Parakeet Ultra",
+      reason: "Parakeet Ultra is more accurate",
+    },
+  };
+
+  it("shows the leaving soon note and switches to the successor on click", async () => {
+    const onSwitchSuccessor = vi.fn();
+    list(leavingSoon, { onSwitchSuccessor });
+    expect(screen.getByText("Leaving soon. Parakeet Ultra is more accurate")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Switch to Parakeet Ultra" }));
+    expect(onSwitchSuccessor).toHaveBeenCalledWith("parakeet-tdt-0.6b-v3", leavingSoon.successor);
+  });
+
+  it("hides Repair and keeps Remove for a retired model", async () => {
+    list({ ...v3, downloaded: true, lifecycle: "retired" }, { onRepair: vi.fn(), onDelete: vi.fn() });
+    await userEvent.click(screen.getByRole("button", { name: "Parakeet V3 options" }));
+    expect(await screen.findByRole("menuitem", { name: "Remove" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Repair" })).not.toBeInTheDocument();
+  });
+
+  it("keeps Repair for a leaving-soon model", async () => {
+    list(leavingSoon, { onRepair: vi.fn(), onDelete: vi.fn() });
+    await userEvent.click(screen.getByRole("button", { name: "Parakeet V3 options" }));
+    expect(await screen.findByRole("menuitem", { name: "Repair" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Remove" })).toBeInTheDocument();
   });
 });

@@ -22,6 +22,16 @@ export type SpeechModelEngine =
   | "assemblyai";
 export type ModelKind = "local" | "cloud";
 
+/** Catalog lifecycle: retiring rows are hidden for new picks and listed only when installed. */
+export type ModelLifecycle = "active" | "leaving_soon" | "retired";
+
+/** The replacement offered for a leaving-soon model, and why. */
+export interface ModelSuccessor {
+  model: string;
+  name: string;
+  reason: string;
+}
+
 /** A downloaded shareable model exposed by a remote Voicetypr host. */
 export interface RemoteShareableModel {
   id: string;
@@ -56,6 +66,8 @@ interface BaseModelInfo {
   supported_languages?: string[] | null;
   runtime?: "onnx" | "coreml" | "cpu" | null;
   gpu_controls_available?: boolean;
+  lifecycle?: ModelLifecycle;
+  successor?: ModelSuccessor | null;
 }
 
 export interface LocalModelInfo extends BaseModelInfo {

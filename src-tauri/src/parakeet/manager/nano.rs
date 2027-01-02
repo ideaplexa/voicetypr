@@ -277,6 +277,8 @@ impl ParakeetManager {
                 .collect(),
             runtime: "cpu".to_string(),
             update_size: None,
+            lifecycle: crate::model_lifecycle::ModelLifecycle::Active,
+            successor: None,
         })
     }
 

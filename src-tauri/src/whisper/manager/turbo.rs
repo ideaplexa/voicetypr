@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use super::ModelInfo;
+use crate::model_lifecycle::ModelLifecycle;
 
 pub(super) const TURBO: &str = "large-v3-turbo";
 
@@ -55,6 +56,8 @@ pub(super) fn catalog_entry() -> ModelInfo {
         speed_score: 7,    // 6x faster than large-v3
         accuracy_score: 9, // Comparable to large-v2
         recommended: true, // Recommended model
+        lifecycle: ModelLifecycle::Active,
+        successor: None,
     }
 }
 

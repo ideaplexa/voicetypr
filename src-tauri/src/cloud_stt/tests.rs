@@ -96,7 +96,8 @@ async fn settings_save_moves_a_saved_cohere_model_to_transcribe_2_and_keeps_nano
                 "cohere": saved,
                 "soniox": "stt-async-v5",
                 "gemini": "gemini-3.5-transcribe",
-                "assemblyai": "universal-3-pro"
+                "assemblyai": "universal-3-pro",
+                "deepgram": "nova-2"
             }),
         );
         crate::commands::settings::persist_generic_settings(&store)
@@ -110,7 +111,8 @@ async fn settings_save_moves_a_saved_cohere_model_to_transcribe_2_and_keeps_nano
                 "cohere": expected,
                 "soniox": "stt-async-v6",
                 "gemini": "gemini-transcribe-1",
-                "assemblyai": "assemblyai-stt-3-7"
+                "assemblyai": "assemblyai-stt-3-7",
+                "deepgram": "nova-3"
             })
         );
     }
@@ -119,10 +121,15 @@ async fn settings_save_moves_a_saved_cohere_model_to_transcribe_2_and_keeps_nano
 #[test]
 fn requested_cloud_model_wins_over_the_saved_one() {
     let deepgram = CloudProvider::Deepgram;
-    assert_eq!(deepgram.execution_model_id("nova-2", || "nova-3"), "nova-2");
+    assert_eq!(deepgram.execution_model_id("nova-3", || "nova-2"), "nova-3");
     assert_eq!(
         deepgram.execution_model_id("deepgram", || "nova-2"),
         "nova-2"
+    );
+    assert_eq!(
+        deepgram.execution_model_id("nova-2", || "nova-3"),
+        "nova-3",
+        "a retired saved or requested id runs its successor"
     );
 }
 
@@ -286,7 +293,7 @@ fn catalog_contains_only_the_curated_models() {
             .iter()
             .map(|m| (m.id, m.display_name))
             .collect::<Vec<_>>(),
-        vec![("nova-3", "Nova 3"), ("nova-2", "Nova 2")]
+        vec![("nova-3", "Nova 3")]
     );
     assert_eq!(
         CloudProvider::Cohere
@@ -321,10 +328,7 @@ fn catalog_contains_only_the_curated_models() {
             .iter()
             .map(|m| (m.id, m.display_name))
             .collect::<Vec<_>>(),
-        vec![
-            ("assemblyai-stt-3-7", "AssemblyAI 3.7"),
-            ("universal-2", "Universal-2"),
-        ]
+        vec![("assemblyai-stt-3-7", "AssemblyAI 3.7")]
     );
 }
 
@@ -348,7 +352,8 @@ fn lookup_accepts_only_exact_catalog_ids() {
     );
     assert_eq!(
         CloudProvider::Deepgram.model_by_id("nova-2").map(|m| m.id),
-        Some("nova-2")
+        Some("nova-3"),
+        "a retired saved model resolves to its successor"
     );
     assert_eq!(CloudProvider::Deepgram.model_by_id("nova-3-general"), None);
     assert_eq!(
@@ -365,7 +370,8 @@ fn lookup_accepts_only_exact_catalog_ids() {
         CloudProvider::AssemblyAi
             .model_by_id("universal-2")
             .map(|m| m.id),
-        Some("universal-2")
+        Some("assemblyai-stt-3-7"),
+        "the retired fallback model resolves to its 3.7 successor"
     );
     assert_eq!(
         CloudProvider::AssemblyAi

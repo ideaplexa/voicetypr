@@ -6,7 +6,7 @@ import { localModelMaker } from "@/lib/localModelMaker";
 import { TranscriptionHeader } from "./models/TranscriptionHeader";
 import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
-import { isCloudModel, isLocalModel } from "@/types";
+import { isCloudModel, isLocalModel, type ModelSuccessor } from "@/types";
 import { friendlyModelError } from "@/lib/friendlyErrors";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
 import { isCloudEngine, resolveCloudModelLabel } from "@/lib/cloudProviders";
@@ -92,6 +92,10 @@ export function ModelsSection({
   const [languageProblem, setLanguageProblem] = useState<{ title: string; reason: string } | null>(null);
   const { pending, recommendation, refreshPending } = useLanguageRecommendations(language.settings, language.spokenLanguages);
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
+  const [pendingSuccessor, setPendingSuccessor] = useState<{
+    expectedCurrent: string | null;
+    to: string;
+  } | null>(null);
   const modelLoading = useModelLoading((model, reason) => {
     if (model === currentModel) setSelectProblem({ model, reason: friendlyModelError(reason), load: true });
   });
@@ -138,6 +142,22 @@ export function ModelsSection({
     void remotes.fetchActiveRemoteServer();
     void remotes.fetchRemoteServers();
     void refreshSettings();
+  });
+  // A successor download is verified before this event fires; only then does
+  // the old leaving-soon model give way, and only if the selection is unchanged.
+  useTauriEvent<{ model: string; refreshOnly?: boolean }>("model-downloaded", (payload) => {
+    if (payload.refreshOnly) return;
+    if (!pendingSuccessor || pendingSuccessor.to !== payload.model) return;
+    setPendingSuccessor(null);
+    if ((currentModel ?? null) === pendingSuccessor.expectedCurrent) {
+      selectModel(payload.model);
+    }
+  });
+  useTauriEvent<{ model: string }>("download-error", ({ model }) => {
+    setPendingSuccessor((pending) => (pending && pending.to === model ? null : pending));
+  });
+  useTauriEvent<{ model: string }>("download-cancelled", ({ model }) => {
+    setPendingSuccessor((pending) => (pending && pending.to === model ? null : pending));
   });
 
   const local = useMemo(
@@ -382,9 +402,35 @@ export function ModelsSection({
     }
   }
   function selectModel(name: string) {
+    setPendingSuccessor(null);
     if (refuseBlocked(name)) return;
     if (isLocal(name)) setPendingSelect(name);
     void remotes.clearActiveRemote().then(() => select(name));
+  }
+  /** Switch to a leaving-soon model's successor: download first when missing, never delete the old model. */
+  function switchToSuccessor(_from: string, successor: ModelSuccessor) {
+    const target = modelsByName[successor.model];
+    if (target && isLocalModel(target) && target.downloaded && !target.requires_setup) {
+      setPendingSuccessor(null);
+      selectModel(successor.model);
+      return;
+    }
+    const expectedCurrent = currentModel ?? null;
+    setPendingSuccessor({ expectedCurrent, to: successor.model });
+    const clear = () => {
+      setPendingSuccessor((pending) =>
+        pending &&
+        pending.to === successor.model &&
+        pending.expectedCurrent === expectedCurrent
+          ? null
+          : pending,
+      );
+    };
+    try {
+      void Promise.resolve(onDownload(successor.model)).catch(clear);
+    } catch {
+      clear();
+    }
   }
 
   const problem = languageProblem ?? (selectProblem ? { title: `Couldn't ${selectProblem.load ? "load" : "switch to"} ${modelLabel(selectProblem.model)}`, reason: selectProblem.reason } : null);
@@ -516,6 +562,7 @@ export function ModelsSection({
               onCancelDownload={onCancelDownload}
               onRepair={onRepair}
               onSelect={onSelect}
+              onSwitchSuccessor={switchToSuccessor}
               currentModel={activeModel}
               activeRemoteServer={remotes.activeRemoteServer}
               clearActiveRemote={remotes.clearActiveRemote}

@@ -1,4 +1,4 @@
-import type { ModelInfo } from "@/types";
+import type { ModelInfo, ModelSuccessor } from "@/types";
 
 export type SourceFilter = "local" | "cloud" | "remote";
 
@@ -52,6 +52,8 @@ export interface LocalModelActions {
   onCancelDownload: (modelName: string) => Promise<void> | void;
   onRepair?: (modelName: string) => Promise<void> | void;
   onSelect: (modelName: string) => Promise<void> | void;
+  /** Switch an installed leaving-soon model to its successor; downloads first when needed. */
+  onSwitchSuccessor?: (from: string, successor: ModelSuccessor) => Promise<void> | void;
   currentModel?: string;
   activeRemoteServer: string | null;
   clearActiveRemote: () => Promise<void>;

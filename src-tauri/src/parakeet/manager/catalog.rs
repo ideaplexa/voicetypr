@@ -48,11 +48,14 @@ impl ParakeetManager {
             let root = self.onnx_root();
             return crate::parakeet::models::catalog_for_platform("windows", "x86_64")
                 .into_iter()
-                .map(|definition| {
+                .filter_map(|definition| {
                     let onnx = crate::parakeet::onnx::download::model(definition.id);
                     let installed = onnx.map(|model| model.installed(&root));
                     let downloaded =
                         installed.is_some_and(|installed| installed != Installed::Missing);
+                    if !definition.lifecycle.listed(downloaded) {
+                        return None;
+                    }
                     let size = match (onnx, installed) {
                         (Some(model), Some(installed)) => model.size_for_install(installed),
                         _ => definition.estimated_size,
@@ -61,7 +64,7 @@ impl ParakeetManager {
                         (Some(model), Some(Installed::Earlier)) => Some(model.size()),
                         _ => None,
                     };
-                    ParakeetModelStatus {
+                    Some(ParakeetModelStatus {
                         name: definition.id.to_string(),
                         display_name: definition.display_name.to_string(),
                         size,
@@ -79,7 +82,9 @@ impl ParakeetManager {
                             .map(|s| (*s).to_string())
                             .collect(),
                         runtime: "onnx".to_string(),
-                    }
+                        lifecycle: definition.lifecycle,
+                        successor: definition.successor,
+                    })
                 })
                 .chain(self.nano_cpu_status())
                 .collect();
@@ -100,15 +105,11 @@ impl ParakeetManager {
                 .filter_map(|definition| {
                     let (downloaded, update_size, size) =
                         self.model_catalog_install_state(definition);
-                    // Keep the definition resolvable for existing selections and reinstalls.
-                    if !definition
-                        .kind
-                        .listed(downloaded, definition.id == _selected, || {
-                            dirs::home_dir().is_some_and(|home| {
-                                fluid_audio_model_dir(&home, definition).is_dir()
-                            })
-                        })
-                    {
+                    // Active rows are listed for everyone; retiring rows only
+                    // when complete files are installed, never for a leftover
+                    // folder. The definition stays resolvable for saved
+                    // selections, History, CLI and LAN sharing.
+                    if !definition.lifecycle.listed(downloaded) {
                         return None;
                     }
                     Some(ParakeetModelStatus {
@@ -129,6 +130,8 @@ impl ParakeetManager {
                             .collect(),
                         runtime: "coreml".to_string(),
                         update_size,
+                        lifecycle: definition.lifecycle,
+                        successor: definition.successor,
                     })
                 })
                 .collect()

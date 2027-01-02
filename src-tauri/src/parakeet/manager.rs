@@ -61,6 +61,8 @@ pub struct ParakeetModelStatus {
     pub runtime: String,
     /// Bytes of the update offered over an earlier verified download.
     pub update_size: Option<u64>,
+    pub lifecycle: crate::model_lifecycle::ModelLifecycle,
+    pub successor: Option<crate::model_lifecycle::ModelSuccessor>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -260,6 +260,8 @@ pub fn model_info(app: &AppHandle) -> crate::commands::model::UnifiedModelInfo {
         runtime: Some("cpu".into()),
         gpu_controls_available: false,
         update_size: None,
+        lifecycle: crate::model_lifecycle::ModelLifecycle::Active,
+        successor: None,
     }
 }
 

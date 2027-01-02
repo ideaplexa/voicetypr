@@ -79,6 +79,7 @@ export function LocalModelRow({
   onDelete,
   onCancelDownload,
   onRepair,
+  onSwitchSuccessor,
   currentModel,
   loadingModel,
   failedModel,
@@ -96,7 +97,9 @@ export function LocalModelRow({
   const selected = usable && !activeRemoteServer && currentModel === name;
   const size = localModelSize(model);
   const busy = progress !== undefined || verifyingModels.has(name);
-  const updateBytes = usable && !busy && model.update_size ? model.update_size : null;
+  // A retired model keeps working offline with no repair or re-download offer.
+  const updateBytes =
+    usable && !busy && model.lifecycle !== "retired" && model.update_size ? model.update_size : null;
   const update = updateBytes !== null ? formatModelSize(updateBytes) : null;
   // A smaller Whisper replacement (e.g. the 8-bit Turbo over a 1.6 GB f16
   // file) is a size swap, not an accuracy upgrade. Cohere/Parakeet generations
@@ -124,8 +127,16 @@ export function LocalModelRow({
   // Only a real transfer has a percentage; checking and preparing do not.
   const downloading = progress !== undefined && !preparing && !verifyingModels.has(name);
   const cancelLabel = `Cancel ${displayName} download`;
+  // A leaving-soon model keeps working while installed and only offers the
+  // successor; nothing is deleted or downloaded until the user clicks.
+  const successor =
+    model.lifecycle === "leaving_soon" && model.downloaded ? (model.successor ?? null) : null;
+  const successorBusy = successor
+    ? downloadProgress?.[successor.model] !== undefined || verifyingModels.has(successor.model)
+    : false;
+  const canRepair = Boolean(onRepair) && model.lifecycle !== "retired";
   const menu =
-    model.downloaded && (onRepair || onDelete) ? (
+    model.downloaded && (canRepair || onDelete) ? (
       <DropdownMenu>
         <DropdownMenuTrigger
           render={<Button variant="ghost" size="icon-sm" className="size-7" aria-label={`${displayName} options`} />}
@@ -133,8 +144,8 @@ export function LocalModelRow({
           <Ellipsis className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {onRepair ? (
-            <DropdownMenuItem onClick={() => onRepair(name)}>Repair</DropdownMenuItem>
+          {canRepair ? (
+            <DropdownMenuItem onClick={() => onRepair?.(name)}>Repair</DropdownMenuItem>
           ) : null}
           {onDelete ? (
             <DropdownMenuItem onClick={() => onDelete(name)}>Remove</DropdownMenuItem>
@@ -185,6 +196,11 @@ export function LocalModelRow({
               Getting ready for this {machineName()}, once, under a minute.
             </p>
           ) : null}
+          {successor ? (
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {successor.reason ? `Leaving soon. ${successor.reason}` : "Leaving soon."}
+            </p>
+          ) : null}
           {error && !busy && (!usable || update) ? (
             <p className="text-xs text-destructive">{friendlyModelError(error)}</p>
           ) : null}
@@ -196,6 +212,14 @@ export function LocalModelRow({
             <SourceRowButton onClick={() => onDownload(name)}>
               <Download className="size-3.5" />
               {freed ? `Switch to ${update}` : "Update"}
+            </SourceRowButton>
+          ) : null}
+          {successor && onSwitchSuccessor ? (
+            <SourceRowButton
+              disabled={successorBusy}
+              onClick={() => void onSwitchSuccessor(name, successor)}
+            >
+              {`Switch to ${successor.name}`}
             </SourceRowButton>
           ) : null}
           {verifyingModels.has(name) || preparing ? (

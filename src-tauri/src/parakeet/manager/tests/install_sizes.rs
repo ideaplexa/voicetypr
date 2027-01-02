@@ -34,6 +34,23 @@ fn model_files_complete_rejects_partial_cache() {
 }
 
 #[test]
+fn a_leftover_hidden_folder_does_not_resurrect_a_retired_row() {
+    let temp = TempDir::new().expect("temp dir");
+    let definition = AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == "parakeet-tdt-0.6b-v2")
+        .expect("retired Parakeet V2");
+    let model_dir = temp.path().join(definition.id);
+    fs::create_dir_all(&model_dir).expect("leftover model folder");
+    fs::create_dir_all(model_dir.join(definition.files[0].filename)).expect("partial file");
+
+    let downloaded = model_files_complete(&model_dir, definition);
+    assert!(!downloaded);
+    assert!(!definition.lifecycle.listed(downloaded));
+    assert!(definition.lifecycle.listed(true));
+}
+
+#[test]
 fn model_files_complete_accepts_required_files() {
     let temp = TempDir::new().expect("temp dir");
     let definition = &AVAILABLE_MODELS[0];

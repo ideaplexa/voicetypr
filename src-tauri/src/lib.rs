@@ -26,6 +26,7 @@ pub mod local_polish;
 mod mcp;
 mod media;
 mod menu;
+mod model_lifecycle;
 mod observability;
 mod onnx_runtime;
 mod outcome;

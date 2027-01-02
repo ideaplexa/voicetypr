@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::commands::model::{clear_active_download, register_active_download};
+    use crate::model_lifecycle::ModelLifecycle;
     use crate::whisper::manager::{ModelInfo, ModelSize, WhisperManager};
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
@@ -44,6 +45,8 @@ mod tests {
             speed_score: 5,
             accuracy_score: 5,
             recommended: false,
+            lifecycle: ModelLifecycle::Active,
+            successor: None,
         };
 
         let validated = model.validated_size();
@@ -61,6 +64,8 @@ mod tests {
             speed_score: 5,
             accuracy_score: 5,
             recommended: false,
+            lifecycle: ModelLifecycle::Active,
+            successor: None,
         };
 
         let validated = invalid_model.validated_size();
@@ -97,6 +102,8 @@ mod tests {
             speed_score: 7,
             accuracy_score: 8,
             recommended: false,
+            lifecycle: ModelLifecycle::Active,
+            successor: None,
         };
 
         let json = serde_json::to_string(&model).unwrap();
@@ -462,6 +469,8 @@ mod tests {
             speed_score: 8,
             accuracy_score: 5,
             recommended: false,
+            lifecycle: ModelLifecycle::Active,
+            successor: None,
         };
 
         WhisperManager::download_model_file(&model, &output_path, &models_dir, None, |_, _| {})
@@ -578,6 +587,8 @@ mod tests {
             speed_score: 8,
             accuracy_score: 5,
             recommended: false,
+            lifecycle: ModelLifecycle::Active,
+            successor: None,
         };
 
         let result =

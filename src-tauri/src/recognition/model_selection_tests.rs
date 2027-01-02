@@ -202,6 +202,40 @@ fn installed_bn_tinyasr_pack_does_not_claim_coverage_for_ja_or_ta_in_auto_select
 }
 
 #[test]
+fn auto_selection_rank_prefers_active_models_over_retiring_ones() {
+    use crate::model_lifecycle::ModelLifecycle;
+    let status =
+        |name: &str, lifecycle, recommended, accuracy| crate::parakeet::ParakeetModelStatus {
+            name: name.into(),
+            display_name: name.into(),
+            size: 1,
+            url: String::new(),
+            sha256: String::new(),
+            downloaded: true,
+            speed_score: 9,
+            accuracy_score: accuracy,
+            recommended,
+            engine: "parakeet".into(),
+            supported_languages: Vec::new(),
+            runtime: String::new(),
+            update_size: None,
+            lifecycle,
+            successor: None,
+        };
+    let retiring = status(
+        "parakeet-tdt-0.6b-v3",
+        ModelLifecycle::LeavingSoon,
+        true,
+        10,
+    );
+    let active = status("parakeet-ultra", ModelLifecycle::Active, true, 9);
+    assert_eq!(
+        super::pick_best_parakeet_model(vec![retiring, active]),
+        Some("parakeet-ultra".into())
+    );
+}
+
+#[test]
 fn ku_ky_or_installed_tinyasr_packs_are_not_hijacked_by_parakeet_english_fallback() {
     let parakeet = vec!["parakeet-tdt-0.6b-v3".to_string()];
     let whisper = vec!["large-v3-turbo".to_string()];

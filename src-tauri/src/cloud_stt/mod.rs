@@ -70,16 +70,10 @@ const GROQ_MODELS: &[CloudSttModel] = &[
     },
 ];
 
-const DEEPGRAM_MODELS: &[CloudSttModel] = &[
-    CloudSttModel {
-        id: "nova-3",
-        display_name: "Nova 3",
-    },
-    CloudSttModel {
-        id: "nova-2",
-        display_name: "Nova 2",
-    },
-];
+const DEEPGRAM_MODELS: &[CloudSttModel] = &[CloudSttModel {
+    id: "nova-3",
+    display_name: "Nova 3",
+}];
 
 const COHERE_MODELS: &[CloudSttModel] = &[
     CloudSttModel {
@@ -102,22 +96,17 @@ const MUSE_MODELS: &[CloudSttModel] = &[CloudSttModel {
     display_name: "Muse Voice Transcribe 1.0",
 }];
 
-const ASSEMBLYAI_MODELS: &[CloudSttModel] = &[
-    CloudSttModel {
-        id: "assemblyai-stt-3-7",
-        display_name: "AssemblyAI 3.7",
-    },
-    CloudSttModel {
-        id: "universal-2",
-        display_name: "Universal-2",
-    },
-];
+const ASSEMBLYAI_MODELS: &[CloudSttModel] = &[CloudSttModel {
+    id: "assemblyai-stt-3-7",
+    display_name: "AssemblyAI 3.7",
+}];
 
 /// Saved API model ids that now run as their successor. Soniox retired v5;
 /// Cohere recommends Transcribe 2 over its first-generation model, which was
 /// the only Cohere entry this app offered (docs.cohere.com/docs/transcribe);
 /// Gemini's preview id was renamed for the curated Transcribe 1 release;
-/// AssemblyAI superseded Universal-3 Pro with AssemblyAI 3.7.
+/// AssemblyAI superseded Universal-3 Pro and Universal-2 with AssemblyAI 3.7;
+/// Deepgram Nova 3 covers every language Nova 2 does in the app's table.
 const MODEL_SUCCESSORS: &[(CloudProvider, &str, &str)] = &[
     (CloudProvider::Soniox, "stt-async-v5", "stt-async-v6"),
     (
@@ -133,6 +122,12 @@ const MODEL_SUCCESSORS: &[(CloudProvider, &str, &str)] = &[
     (
         CloudProvider::AssemblyAi,
         "universal-3-pro",
+        "assemblyai-stt-3-7",
+    ),
+    (CloudProvider::Deepgram, "nova-2", "nova-3"),
+    (
+        CloudProvider::AssemblyAi,
+        "universal-2",
         "assemblyai-stt-3-7",
     ),
 ];
